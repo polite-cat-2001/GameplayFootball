@@ -260,8 +260,20 @@ struct NetPlanCommit {
   std::vector<NetPlanOp> ops;
 };
 
+// Client -> host: the client's confirmed penalty order for its own team. The
+// host applies it before the series; both sides configure in parallel.
+struct NetShootoutOrder {
+  NetShootoutOrder() : team(-1), ready(true) {}
+
+  int team;
+  bool ready; // false = the sender un-readied its half
+  std::vector<int> ids;
+};
+
 void WritePlanCommit(NetBuffer &buffer, const NetPlanCommit &commit);
 NetPlanCommit ReadPlanCommit(NetBuffer &buffer);
+void WriteShootoutOrder(NetBuffer &buffer, const NetShootoutOrder &order);
+NetShootoutOrder ReadShootoutOrder(NetBuffer &buffer);
 
 // Host animation collection listing, in host index order. The client resolves
 // each name to its own Animation* so snapshots can carry a compact animID.

@@ -5,6 +5,7 @@
 #include "blunted.hpp"
 
 #include "delayedhiddevice.hpp"
+#include "hid/gamepad.hpp"
 #include "matchsnapshot.hpp"
 #include "netclient.hpp"
 #include "netmessages.hpp"
@@ -56,6 +57,54 @@ int GetLocalDeviceType(boost::shared_ptr<NetClient> client) {
     if (lobby.players.at(i).id == localId) return lobby.players.at(i).device;
   }
   return 0;
+}
+
+// The shell publishes the local SideSelection (side + virtual joystick id) and
+// feeds that virtual pad from its focused window. A local match binds it the
+// same way; both net peers must too, or a thin client samples the raw SDL pad
+// and two instances on one PC both act on it.
+IHIDevice *FindShellDevice(int teamID) {
+  if (teamID < 0) return 0;
+  const std::vector<SideSelection> sides = GetMenuTask()->GetControllerSetup();
+  int chosen = -1;
+  for (unsigned int s = 0; s < sides.size(); ++s) {
+    const int selectionTeam = (sides.at(s).side < 0) ? 0 : 1;
+    if (selectionTeam == teamID) {
+      chosen = (int)s;
+      break;
+    }
+  }
+  // A peer has one local player; if the lobby side lagged behind the shell
+  // selection, the sole entry is still that player's device.
+  if (chosen < 0 && sides.size() == 1) chosen = 0;
+  if (chosen < 0) return 0;
+  const SideSelection &selection = sides.at(chosen);
+  const std::vector<IHIDevice*> &controllers = GetControllers();
+  if (selection.joystickID != 0) {
+    for (unsigned int c = 1; c < controllers.size(); ++c) {
+      if (controllers.at(c)->GetDeviceType() != e_HIDeviceType_Gamepad) continue;
+      HIDGamepad *pad = static_cast<HIDGamepad *>(controllers.at(c));
+      if (pad->GetJoystickID() == selection.joystickID) return pad;
+    }
+  } else {
+    for (unsigned int c = 0; c < controllers.size(); ++c) {
+      if (controllers.at(c)->GetDeviceType() == e_HIDeviceType_Keyboard) {
+        return controllers.at(c);
+      }
+    }
+  }
+  return 0;
+}
+
+int GetLocalTeamID(boost::shared_ptr<NetClient> client) {
+  NetLobbyState lobby = client->GetLobbyState();
+  const uint32_t localId = client->GetPlayerId();
+  for (unsigned int i = 0; i < lobby.players.size(); i++) {
+    if (lobby.players.at(i).id != localId) continue;
+    if (lobby.players.at(i).side == e_NetSide_Home) return 0;
+    if (lobby.players.at(i).side == e_NetSide_Away) return 1;
+  }
+  return -1;
 }
 }
 
@@ -155,7 +204,8 @@ void NetMatchSession::SetupControllers(Match *target) {
     int teamID = (player.side == e_NetSide_Home) ? 0 : 1;
     IHIDevice *device = 0;
     if (player.isHost) {
-      IHIDevice *local = FindLocalDevice(player.device);
+      IHIDevice *local = FindShellDevice(teamID);
+      if (!local) local = FindLocalDevice(player.device);
       if (local && hasClients) hostInputDelay = boost::make_shared<DelayedHIDDevice>(local);
       device = hostInputDelay ? hostInputDelay.get() : local;
     } else {
@@ -292,6 +342,29 @@ void NetMatchSession::ProcessHost(Match *match) {
     }
   }
 
+  // Shootout order: each peer configures its own team before the series. The
+  // client sends its order; apply it only to the side that peer actually owns.
+  {
+    NetShootoutOrderRequest orderRequest;
+    while (server->ConsumeShootoutOrder(orderRequest)) {
+      const NetLobbyState lobby = server->GetLobbyState();
+      int ownerTeam = -1;
+      for (unsigned int p = 0; p < lobby.players.size(); p++) {
+        if (lobby.players.at(p).id != orderRequest.playerId) continue;
+        if (lobby.players.at(p).side == e_NetSide_Home) ownerTeam = 0;
+        else if (lobby.players.at(p).side == e_NetSide_Away) ownerTeam = 1;
+        break;
+      }
+      if (ownerTeam < 0 || orderRequest.order.team != ownerTeam) continue;
+      if (!orderRequest.order.ready) {
+        // Un-readying a side must also un-arm the host's start gate.
+        match->SetShootoutOrderPrepared(ownerTeam, false);
+        continue;
+      }
+      match->SetShootoutOrder(ownerTeam, orderRequest.order.ids);
+    }
+  }
+
   // Pause is peer-equal: apply any client request and rebroadcast.
   bool requestPaused = false;
   if (server->ConsumePauseRequest(requestPaused)) {
@@ -363,9 +436,14 @@ void NetMatchSession::ProcessClient(Match *match) {
   // Sample the local device, delay by (2U - own one-way delay + B) and ship it
   // to the host, so every peer's input reaches the simulation at the same moment
   // after the button press. maxRtt mirrors the host's value.
-  IHIDevice *localDevice = FindLocalDevice(GetLocalDeviceType(client));
-  // The thin client never ticks HumanController, so the set-piece presentation drives its own
-  // reticle from this device (see SetPiecePresentation::UpdateRemotePenaltyAim).
+  // The shell publishes the chosen device and feeds it from the focused window;
+  // re-resolve it every tick so a side-select change rebinds without a restart.
+  IHIDevice *localDevice = FindShellDevice(GetLocalTeamID(client));
+  if (!localDevice) localDevice = FindLocalDevice(GetLocalDeviceType(client));
+  // GameTask::ProcessPhase() already Process()ed every controller this tick;
+  // a second call would make previous == current and kill edge detection.
+  // The set-piece presentation drives its own reticle from this device
+  // (see SetPiecePresentation::UpdateRemotePenaltyAim).
   SetPiecePresentation *presentation = match->GetSetPiecePresentation();
   presentation->SetLocalHIDDevice(localDevice);
   // Release the taker-menu input latch once the closing button is up (#30).

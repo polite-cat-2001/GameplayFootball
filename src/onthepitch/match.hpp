@@ -200,6 +200,14 @@ class Match {
     // Host's max client RTT, mirrored in snapshots. The client uses it to delay
     // its input by the same amount the host delays its own.
     int GetRemoteMaxRtt_ms() const { return remoteMaxRtt_ms; }
+    // Open-play action charge relayed per team (v28). `slot` indexes
+    // Team::GetAllPlayers(); -1 = nobody charging.
+    float GetRemoteChargeRatio(int team) const {
+        return (team >= 0 && team < 2) ? remoteChargeRatio[team] : 0.0f;
+    }
+    int GetRemoteChargeSlot(int team) const {
+        return (team >= 0 && team < 2) ? remoteChargeSlot[team] : -1;
+    }
     // The host's sent-off players (team, database id), relayed in snapshots.
     void SetRemoteRedCards(const std::vector<std::pair<int, int>> &cards) {
         remoteRedCards = cards;
@@ -401,6 +409,25 @@ class Match {
     // The series goal in raw C++ space (X = +-pitchHalfW).
     float GetShootoutGoalX() const { return -shootoutAttackSide * pitchHalfW; }
     int GetShootoutTakerTeam() const { return shootoutTakerTeam; }
+    // Host/P1 penalty order (our extension, not in the original): the whole
+    // active squad can be reordered before StartShootout; the series follows it.
+    void PrepareShootoutOrder(int teamID);
+    bool SetShootoutOrder(int teamID, const std::vector<int> &playerIDs);
+    const std::vector<Player*>& GetShootoutOrder(int teamID) const;
+    float GetShootoutPenaltySkill(Player *player) const;
+    // True once this team's order was confirmed (SetShootoutOrder), false for
+    // a preview built by PrepareShootoutOrder.
+    bool IsShootoutOrderPrepared(int teamID) const {
+      return teamID >= 0 && teamID <= 1 && shootoutOrderPrepared[teamID];
+    }
+    // Thin client: mirror the host's confirmed-order flags for the plates.
+    void SetShootoutOrderPrepared(int teamID, bool prepared) {
+      if (teamID >= 0 && teamID <= 1) shootoutOrderPrepared[teamID] = prepared;
+    }
+    // 120' draw: the referee parks the series here so the shell can show the
+    // order screen; StartShootout (or a P1 confirm) clears it.
+    void SetShootoutOrderPending(bool pending) { shootoutOrderPending = pending; }
+    bool IsShootoutOrderPending() const { return shootoutOrderPending; }
     // Play a one-off emotion clip on one player (the non-decisive save/miss sadness).
     void TriggerPlayerEmotion(Player *player, int emotionType, int madeGoal);
 
@@ -708,6 +735,7 @@ class Match {
     float matchDifficulty;
 
     // ── Penalty shootout state ───────────────────────────────────────────────────────────────────
+    void BuildShootoutOrder(int teamID);
     void SetupShootoutKick();
     void ResolveShootoutOutcome(e_ShootoutOutcome outcome);
     int EvaluateShootoutWinner() const;
@@ -724,6 +752,8 @@ class Match {
     std::vector<int> shootoutKickResults[2]; // appended 1 = scored, 2 = not scored
     int shootoutKickCount[2];
     std::vector<Player*> shootoutOrder[2];   // queue sorted by penalty-taking suitability
+    bool shootoutOrderPrepared[2];           // host/P1 reordered the queue before the series
+    bool shootoutOrderPending;               // 120' draw parked before the order screen
     int shootoutNext[2];
     int shootoutTakerTeam;
     Player *shootoutTaker;
@@ -751,6 +781,8 @@ class Match {
     bool remoteCameraOverride;
     int localPeerId;
     int remoteMaxRtt_ms;
+    float remoteChargeRatio[2];
+    int remoteChargeSlot[2];
     std::vector<std::pair<int, int>> remoteRedCards;
     bool remoteRefereeStateReady;
     bool remoteRefereeActive;

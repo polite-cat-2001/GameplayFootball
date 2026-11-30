@@ -212,6 +212,9 @@ Match::Match(MatchData *matchData, const std::vector<IHIDevice*> &controllers) :
   shootoutKickCount[1] = 0;
   shootoutNext[0] = 0;
   shootoutNext[1] = 0;
+  shootoutOrderPrepared[0] = false;
+  shootoutOrderPrepared[1] = false;
+  shootoutOrderPending = false;
   shootoutTakerTeam = 0;
   shootoutTaker = 0;
   shootoutEmotionPlayer = 0;
@@ -225,6 +228,10 @@ Match::Match(MatchData *matchData, const std::vector<IHIDevice*> &controllers) :
   remoteCameraOverride = false;
   localPeerId = 0;
   remoteMaxRtt_ms = 0;
+  remoteChargeRatio[0] = 0.0f;
+  remoteChargeRatio[1] = 0.0f;
+  remoteChargeSlot[0] = -1;
+  remoteChargeSlot[1] = -1;
   remoteRefereeStateReady = false;
   remoteRefereeActive = false;
   remoteRefereeSetPiece = 0;
@@ -1297,10 +1304,78 @@ float ShootoutPenaltySkill(Player *player) {
 }
 } // namespace
 
+void Match::BuildShootoutOrder(int teamID) {
+  if (teamID < 0 || teamID > 1) return;
+  shootoutOrder[teamID].clear();
+  teams[teamID]->GetActivePlayers(shootoutOrder[teamID]);
+  std::sort(shootoutOrder[teamID].begin(), shootoutOrder[teamID].end(),
+            [](Player *a, Player *b) {
+              return ShootoutPenaltySkill(a) > ShootoutPenaltySkill(b);
+            });
+}
+
+void Match::PrepareShootoutOrder(int teamID) {
+  if (teamID < 0 || teamID > 1 || shootoutActive) return;
+  // Build a preview for the UI, but do not mark it prepared: only
+  // SetShootoutOrder does that, so a cancelled screen cannot feed a stale
+  // squad into an automatic StartShootout at 120'.
+  if (!shootoutOrderPrepared[teamID]) {
+    BuildShootoutOrder(teamID);
+  }
+}
+
+bool Match::SetShootoutOrder(int teamID, const std::vector<int> &playerIDs) {
+  if (teamID < 0 || teamID > 1 || shootoutActive) return false;
+  if (playerIDs.empty()) return false;
+  PrepareShootoutOrder(teamID);
+  std::vector<Player*> &order = shootoutOrder[teamID];
+  if (playerIDs.size() > order.size()) return false;
+  std::vector<Player*> picked;
+  for (unsigned int i = 0; i < playerIDs.size(); i++) {
+    Player *found = 0;
+    for (unsigned int j = 0; j < order.size(); j++) {
+      if (order[j]->GetID() == playerIDs[i]) {
+        found = order[j];
+        break;
+      }
+    }
+    if (!found) return false;
+    for (unsigned int j = 0; j < picked.size(); j++) {
+      if (picked[j] == found) return false;
+    }
+    picked.push_back(found);
+  }
+  std::vector<Player*> next = picked;
+  for (unsigned int i = 0; i < order.size(); i++) {
+    bool already = false;
+    for (unsigned int j = 0; j < picked.size(); j++) {
+      if (picked[j] == order[i]) {
+        already = true;
+        break;
+      }
+    }
+    if (!already) next.push_back(order[i]);
+  }
+  order.swap(next);
+  shootoutOrderPrepared[teamID] = true;
+  return true;
+}
+
+const std::vector<Player*>& Match::GetShootoutOrder(int teamID) const {
+  static const std::vector<Player*> empty;
+  if (teamID < 0 || teamID > 1) return empty;
+  return shootoutOrder[teamID];
+}
+
+float Match::GetShootoutPenaltySkill(Player *player) const {
+  return ShootoutPenaltySkill(player);
+}
+
 void Match::StartShootout(bool allowFromStoppedPlay) {
   if (shootoutActive) return;
   if (IsInSetPiece()) return;
   if (!allowFromStoppedPlay && (!IsInPlay() || IsGoalScored())) return;
+  shootoutOrderPending = false;
 
   shootoutActive = true;
   shootoutPhase = e_ShootoutPhase_KickSetup;
@@ -1332,12 +1407,23 @@ void Match::StartShootout(bool allowFromStoppedPlay) {
   shootoutAttackSide = random(0.0f, 1.0f) < 0.5f ? 1 : -1;
 
   // Queue: every active player (keeper included), best penalty takers first.
+  // A host/P1 order prepared before the series wins; otherwise build the default.
   for (int t = 0; t < 2; t++) {
-    shootoutOrder[t].clear();
-    teams[t]->GetActivePlayers(shootoutOrder[t]);
-    std::sort(shootoutOrder[t].begin(), shootoutOrder[t].end(), [](Player *a, Player *b) {
-      return ShootoutPenaltySkill(a) > ShootoutPenaltySkill(b);
-    });
+    if (!shootoutOrderPrepared[t]) {
+      BuildShootoutOrder(t);
+    } else {
+      // A dismissal between preparing and starting must not leave an inactive
+      // player in the queue.
+      std::vector<Player*> active;
+      for (unsigned int i = 0; i < shootoutOrder[t].size(); i++) {
+        if (shootoutOrder[t][i] && shootoutOrder[t][i]->IsActive()) {
+          active.push_back(shootoutOrder[t][i]);
+        }
+      }
+      shootoutOrder[t].swap(active);
+      if (shootoutOrder[t].empty()) BuildShootoutOrder(t);
+    }
+    shootoutOrderPrepared[t] = false;
   }
 
   // Coin toss for the first kicker. Fade to black first: the first setup teleports the whole field.
@@ -2267,6 +2353,10 @@ void Match::ApplyRemoteSnapshot(NetBuffer &buffer) {
 
 void Match::ApplyRemoteSnapshot(const Snapshot &snapshot) {
   remoteMaxRtt_ms = snapshot.maxRtt_ms;
+  remoteChargeRatio[0] = snapshot.chargeRatio[0];
+  remoteChargeRatio[1] = snapshot.chargeRatio[1];
+  remoteChargeSlot[0] = snapshot.chargeSlot[0];
+  remoteChargeSlot[1] = snapshot.chargeSlot[1];
   if (officials) officials->SetRemoteCardState(snapshot.refereeCardType, snapshot.refereeCardMirror);
 
   matchTime_ms = snapshot.matchTime_ms;
@@ -2284,6 +2374,9 @@ void Match::ApplyRemoteSnapshot(const Snapshot &snapshot) {
   // camera in particular — read it. Without this the client's penalty camera
   // points at the opposite goal (the kicker's face instead of his back).
   shootoutActive = snapshot.shootoutActive;
+  shootoutOrderPending = snapshot.shootoutOrderPending;
+  shootoutOrderPrepared[0] = snapshot.shootoutOrderPrepared[0];
+  shootoutOrderPrepared[1] = snapshot.shootoutOrderPrepared[1];
   if (shootoutActive) {
     shootoutPhase = (e_ShootoutPhase)snapshot.shootoutPhase;
     shootoutAttackSide = snapshot.shootoutAttackSide;

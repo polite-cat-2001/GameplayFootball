@@ -252,6 +252,13 @@ void Referee::Process() {
               // A draw after extra time goes to the shootout series instead of ending the match.
               // A decisive result (or an already running series) keeps the original game-over.
               if (!match->IsShootoutActive() && match->GetScore(0) == match->GetScore(1)) {
+                if (!match->IsShootoutOrderPending()) {
+                  // Park the series once so the shell can show the host/P1 order
+                  // screen; the confirm path clears this flag and starts it.
+                  match->SetShootoutOrderPending(true);
+                  match->Pause(true);
+                  return;
+                }
                 match->StartShootout(true);
                 return;
               }

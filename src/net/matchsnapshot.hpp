@@ -102,9 +102,16 @@ struct Snapshot {
     shootoutLastOutcomeKickerID = -1;
     shootoutLastDecisive = false;
     shootoutWinner = -1;
+    shootoutOrderPending = false;
+    shootoutOrderPrepared[0] = false;
+    shootoutOrderPrepared[1] = false;
     cameraFOV = 0.0f;
     cameraNearCap = 0.0f;
     cameraFarCap = 0.0f;
+    chargeRatio[0] = 0.0f;
+    chargeRatio[1] = 0.0f;
+    chargeSlot[0] = -1;
+    chargeSlot[1] = -1;
     for (int t = 0; t < 2; t++) {
       for (int r = 0; r < e_TeamRole_SIZE; r++) roles[t][r] = -1;
     }
@@ -168,6 +175,12 @@ struct Snapshot {
   // Host-determined end of match: the referee runs on the host only.
   bool gameOver;
 
+  // Open-play action charge per team (v28). The host ticks the human controllers;
+  // the thin client does not, so its HUD needs the host's charge. `chargeSlot`
+  // is an index into Team::GetAllPlayers().
+  float chargeRatio[2];
+  int chargeSlot[2];
+
   // Penalty shootout series. The series lives in the host's Match (ProcessShootout
   // never runs on a thin client), yet everything side-relative — Team::GetSide(),
   // the set-piece camera, the penalty aim — depends on it, so relay the state and
@@ -184,6 +197,12 @@ struct Snapshot {
   bool shootoutLastDecisive;
   int shootoutWinner;
   std::vector<int> shootoutKickResults[2]; // 1 = scored, 2 = not scored
+  // 120' draw: the host parked the series for the order screen; the client
+  // shows a read-only waiting panel until the host starts it.
+  bool shootoutOrderPending;
+  // Each team's order was confirmed (v26): drives the opponent plate before
+  // the series starts.
+  bool shootoutOrderPrepared[2];
 
   std::vector<SnapshotPlayer> players;
   std::vector<SnapshotPlayer> officials;

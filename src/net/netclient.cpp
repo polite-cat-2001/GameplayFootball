@@ -265,6 +265,12 @@ void NetClient::SendPlanCommit(const NetPlanCommit &commit) {
   SendMessage(e_NetMessage_PlanCommit, body);
 }
 
+void NetClient::SendShootoutOrder(const NetShootoutOrder &order) {
+  NetBuffer body;
+  WriteShootoutOrder(body, order);
+  SendMessage(e_NetMessage_ShootoutOrder, body);
+}
+
 void NetClient::SendInputFrame(const NetInputFrame &frame) {
   NetBuffer body;
   WriteInputFrame(body, frame);

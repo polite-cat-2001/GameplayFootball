@@ -37,6 +37,8 @@ class NetClient {
 
     void SendLobbyAction(const NetLobbyAction &action);
     void SendPlanCommit(const NetPlanCommit &commit);
+  // The client's own penalty order for the pre-series screen.
+  void SendShootoutOrder(const NetShootoutOrder &order);
     void SendInputFrame(const NetInputFrame &frame);
     void SendPauseRequest(bool paused);
     void SendReplayStop();

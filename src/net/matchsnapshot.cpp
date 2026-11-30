@@ -5,8 +5,10 @@
 
 #include "onthepitch/match.hpp"
 #include "onthepitch/ball.hpp"
+#include "onthepitch/humangamer.hpp"
 #include "onthepitch/player/player.hpp"
 #include "onthepitch/player/playerbase.hpp"
+#include "onthepitch/player/controller/humancontroller.hpp"
 
 #include "utils/animation.hpp"
 
@@ -87,13 +89,16 @@ Snapshot CaptureSnapshot(Match *match) {
   snapshot.shootoutLastOutcomeKickerID = match->GetShootoutLastOutcomeKickerID();
   snapshot.shootoutLastDecisive = match->IsShootoutDecisive();
   snapshot.shootoutWinner = match->GetShootoutWinner();
+  snapshot.shootoutOrderPending = match->IsShootoutOrderPending();
+  for (int t = 0; t < 2; t++) {
+    snapshot.shootoutOrderPrepared[t] = match->IsShootoutOrderPrepared(t);
+  }
   for (int t = 0; t < 2; t++) {
     int kickCount = match->GetShootoutKickCount(t);
     for (int i = 0; i < kickCount; i++) {
       snapshot.shootoutKickResults[t].push_back(match->GetShootoutKickResult(t, i));
     }
   }
-
   snapshot.substitutionCounter = match->GetSubstitutionNoticeCounter();
   const std::vector<SubstitutionNotice> &notices = match->GetSubstitutionNotices();
   for (unsigned int i = 0; i < notices.size(); i++) {
@@ -130,6 +135,24 @@ Snapshot CaptureSnapshot(Match *match) {
       card.team = team;
       card.databaseId = all.at(i)->GetPlayerData()->GetDatabaseID();
       snapshot.redCards.push_back(card);
+    }
+  }
+
+  // Open-play charge per team (v28): the host ticks the human controllers, the
+  // thin client does not; its HUD reads this from the snapshot.
+  for (int team = 0; team < 2; team++) {
+    std::vector<Player*> all;
+    match->GetAllTeamPlayers(team, all);
+    for (unsigned int i = 0; i < all.size(); i++) {
+      if (!all.at(i)->IsActive()) continue;
+      HumanGamer *gamer = match->GetTeam(team)->GetHumanGamerControllingPlayer(all.at(i));
+      HumanController *controller = gamer ? gamer->GetHumanController() : 0;
+      if (!controller) continue;
+      const float ratio = controller->GetChargeRatio();
+      if (ratio > snapshot.chargeRatio[team]) {
+        snapshot.chargeRatio[team] = ratio;
+        snapshot.chargeSlot[team] = (int)i;
+      }
     }
   }
 
@@ -234,6 +257,11 @@ void WriteSnapshot(NetBuffer &buffer, const Snapshot &snapshot) {
   buffer.PutU32((uint32_t)snapshot.refereePrepareTime_ms);
   buffer.PutBool(snapshot.gameOver);
 
+  buffer.PutFloat(snapshot.chargeRatio[0]);
+  buffer.PutFloat(snapshot.chargeRatio[1]);
+  PutCompactInt(buffer, snapshot.chargeSlot[0]);
+  PutCompactInt(buffer, snapshot.chargeSlot[1]);
+
   buffer.PutU32((uint32_t)snapshot.substitutionCounter);
   buffer.PutU32((uint32_t)snapshot.substitutions.size());
   for (unsigned int i = 0; i < snapshot.substitutions.size(); i++) {
@@ -272,6 +300,9 @@ void WriteSnapshot(NetBuffer &buffer, const Snapshot &snapshot) {
   buffer.PutU32((uint32_t)snapshot.shootoutLastOutcomeKickerID);
   buffer.PutBool(snapshot.shootoutLastDecisive);
   PutCompactInt(buffer, snapshot.shootoutWinner);
+  buffer.PutBool(snapshot.shootoutOrderPending);
+  buffer.PutBool(snapshot.shootoutOrderPrepared[0]);
+  buffer.PutBool(snapshot.shootoutOrderPrepared[1]);
   for (int t = 0; t < 2; t++) {
     buffer.PutU8((uint8_t)snapshot.shootoutKickResults[t].size());
     for (unsigned int i = 0; i < snapshot.shootoutKickResults[t].size(); i++) {
@@ -328,6 +359,11 @@ Snapshot ReadSnapshot(NetBuffer &buffer) {
   snapshot.refereePrepareTime_ms = buffer.GetU32();
   snapshot.gameOver = buffer.GetBool();
 
+  snapshot.chargeRatio[0] = buffer.GetFloat();
+  snapshot.chargeRatio[1] = buffer.GetFloat();
+  snapshot.chargeSlot[0] = GetCompactInt(buffer);
+  snapshot.chargeSlot[1] = GetCompactInt(buffer);
+
   snapshot.substitutionCounter = buffer.GetU32();
   uint32_t substitutionCount = buffer.GetU32();
   snapshot.substitutions.resize(substitutionCount);
@@ -369,6 +405,9 @@ Snapshot ReadSnapshot(NetBuffer &buffer) {
   snapshot.shootoutLastOutcomeKickerID = (int)buffer.GetU32();
   snapshot.shootoutLastDecisive = buffer.GetBool();
   snapshot.shootoutWinner = GetCompactInt(buffer);
+  snapshot.shootoutOrderPending = buffer.GetBool();
+  snapshot.shootoutOrderPrepared[0] = buffer.GetBool();
+  snapshot.shootoutOrderPrepared[1] = buffer.GetBool();
   for (int t = 0; t < 2; t++) {
     uint8_t kickCount = buffer.GetU8();
     snapshot.shootoutKickResults[t].resize(kickCount);

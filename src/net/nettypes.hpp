@@ -44,7 +44,15 @@
 // v23: referee prepare state (active, desired set piece, team, prepare time) in
 //      snapshots, so a thin client opens the pre-kickoff board before the whistle
 //      and knows which side defends a penalty.
-const int net_protocolVersion = 23;
+// v24: shootout order pending flag for the 120' draw order screen (the host
+//      keeps the queue; the client only waits and joins).
+// v25: each peer configures its own shootout order in parallel; the client
+//      sends it over e_NetMessage_ShootoutOrder instead of only waiting.
+// v26: the host's per-team order-prepared flags in snapshots, so both peers
+//      show the opponent plate as READY only after that side confirmed.
+// v27: the order message carries ready=true/false, so un-readying a side also
+//      clears its prepared flag instead of leaving the series startable.
+const int net_protocolVersion = 28;
 const uint16_t net_defaultPort = 27015;
 const int net_maxPlayers = 4;
 const int net_maxHumansPerTeam = 2;
@@ -87,7 +95,9 @@ enum e_NetMessageType {
   e_NetMessage_Keepalive,
   e_NetMessage_PlanScheme,
   e_NetMessage_PlanRole,
-  e_NetMessage_PlanCommit
+  e_NetMessage_PlanCommit,
+  // Client -> host: its confirmed penalty-shootout order for its own team.
+  e_NetMessage_ShootoutOrder
 };
 
 enum e_NetConnectionState {

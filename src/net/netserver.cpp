@@ -145,6 +145,9 @@ class NetServerConnection : public boost::enable_shared_from_this<NetServerConne
       } else if (type == e_NetMessage_PlanCommit) {
         NetPlanCommit commit = ReadPlanCommit(buffer);
         server->HandlePlanCommit(shared_from_this(), commit);
+      } else if (type == e_NetMessage_ShootoutOrder) {
+        NetShootoutOrder order = ReadShootoutOrder(buffer);
+        server->HandleShootoutOrder(shared_from_this(), order);
       } else if (type == e_NetMessage_InputFrame) {
         NetInputFrame frame = ReadInputFrame(buffer);
         server->HandleInputFrame(shared_from_this(), frame);
@@ -567,6 +570,14 @@ bool NetServer::ConsumePlanCommit(NetPlanCommitRequest &request) {
   return true;
 }
 
+bool NetServer::ConsumeShootoutOrder(NetShootoutOrderRequest &request) {
+  boost::mutex::scoped_lock lock(shootoutOrderMutex);
+  if (shootoutOrderRequests.empty()) return false;
+  request = shootoutOrderRequests.front();
+  shootoutOrderRequests.erase(shootoutOrderRequests.begin());
+  return true;
+}
+
 bool NetServer::ConsumeHubVoteResult(int &vote) {
   boost::mutex::scoped_lock lock(hubVoteMutex);
   if (!hubVoteResultPending) return false;
@@ -687,6 +698,14 @@ void NetServer::HandlePlanCommit(boost::shared_ptr<NetServerConnection> connecti
   request.commit = commit;
   boost::mutex::scoped_lock lock(planCommitMutex);
   planCommitRequests.push_back(request);
+}
+
+void NetServer::HandleShootoutOrder(boost::shared_ptr<NetServerConnection> connection, const NetShootoutOrder &order) {
+  NetShootoutOrderRequest request;
+  request.playerId = connection->GetSessionId();
+  request.order = order;
+  boost::mutex::scoped_lock lock(shootoutOrderMutex);
+  shootoutOrderRequests.push_back(request);
 }
 
 void NetServer::HandleInputFrame(boost::shared_ptr<NetServerConnection> connection, const NetInputFrame &frame) {

@@ -218,6 +218,28 @@ NetPlanCommit ReadPlanCommit(NetBuffer &buffer) {
   return commit;
 }
 
+void WriteShootoutOrder(NetBuffer &buffer, const NetShootoutOrder &order) {
+  buffer.PutU32((uint32_t)order.team);
+  buffer.PutBool(order.ready);
+  buffer.PutU32((uint32_t)order.ids.size());
+  for (unsigned int i = 0; i < order.ids.size(); i++) {
+    buffer.PutU32((uint32_t)order.ids.at(i));
+  }
+}
+
+NetShootoutOrder ReadShootoutOrder(NetBuffer &buffer) {
+  NetShootoutOrder order;
+  order.team = (int)buffer.GetU32();
+  order.ready = buffer.GetBool();
+  uint32_t count = buffer.GetU32();
+  if (count > 32) count = 32;
+  order.ids.resize(count);
+  for (unsigned int i = 0; i < count; i++) {
+    order.ids.at(i) = (int)buffer.GetU32();
+  }
+  return order;
+}
+
 void WriteAnimationTable(NetBuffer &buffer, const std::vector<std::string> &names) {
   buffer.PutU32((uint32_t)names.size());
   for (unsigned int i = 0; i < names.size(); i++) {

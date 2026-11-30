@@ -70,6 +70,14 @@ struct NetPlanCommitRequest {
   NetPlanCommit commit;
 };
 
+// A client's confirmed shootout order, attributed to the requesting peer.
+struct NetShootoutOrderRequest {
+  NetShootoutOrderRequest() : playerId(0) {}
+
+  uint32_t playerId;
+  NetShootoutOrder order;
+};
+
 class NetServer {
 
   public:
@@ -163,6 +171,7 @@ class NetServer {
 
     // In-match plan commits, consumed by the host menu layer on the game thread.
     bool ConsumePlanCommit(NetPlanCommitRequest &request);
+  bool ConsumeShootoutOrder(NetShootoutOrderRequest &request);
 
     // All peers agreed on a hub action (e_NetHubVote); consumed once by the host.
     bool ConsumeHubVoteResult(int &vote);
@@ -186,6 +195,7 @@ class NetServer {
     void HandleClientHello(boost::shared_ptr<NetServerConnection> connection, const NetClientHello &hello);
     void HandleLobbyAction(boost::shared_ptr<NetServerConnection> connection, const NetLobbyAction &action);
     void HandlePlanCommit(boost::shared_ptr<NetServerConnection> connection, const NetPlanCommit &commit);
+  void HandleShootoutOrder(boost::shared_ptr<NetServerConnection> connection, const NetShootoutOrder &order);
     void HandleInputFrame(boost::shared_ptr<NetServerConnection> connection, const NetInputFrame &frame);
     void HandlePauseRequest(bool paused);
     void HandleReplayStop();
@@ -244,6 +254,9 @@ class NetServer {
 
     boost::mutex planCommitMutex;
     std::vector<NetPlanCommitRequest> planCommitRequests;
+
+    boost::mutex shootoutOrderMutex;
+    std::vector<NetShootoutOrderRequest> shootoutOrderRequests;
 
     boost::mutex hubVoteMutex;
     bool hubVoteResultPending;
