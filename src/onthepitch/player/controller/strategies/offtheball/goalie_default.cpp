@@ -184,7 +184,8 @@ void GoalieDefaultStrategy::RequestInput(const MentalImage *mentalImage, Vector3
       // intercept ball
       // todo: doesn't yet walk backwards if ball is too high
 
-      maxVelocity = sprintVelocity;
+      float gkSkill = GetGoalkeeperSkill();
+      maxVelocity = dribbleVelocity + (sprintVelocity - dribbleVelocity) * gkSkill;
 
       Line ballToGoal;
       ballToGoal.SetVertex(0, mentalImage->GetBallPrediction(10).Get2D());

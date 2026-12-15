@@ -2070,7 +2070,7 @@ void Match::Process() {
     MentalImage *mentalImage = new MentalImage(this);
     mentalImage->TakeSnapshot();
     mentalImages.insert(mentalImages.begin(), mentalImage);
-    if (mentalImages.size() > 30) {
+    if (mentalImages.size() > 45) {
       MentalImage *mentalImageToDelete = mentalImages.back();
       mentalImages.pop_back();
       delete mentalImageToDelete;
@@ -3703,7 +3703,7 @@ void Match::CheckBallCollisions() {
           boundingBoxSizeOffset += 0.1f;
         }
         if (players[i]->GetCurrentFunctionType() == e_FunctionType_Deflect) {
-          boundingBoxSizeOffset += 0.2f;
+          boundingBoxSizeOffset += 0.2f * GetGoalkeeperSkill();
         }
 
         if (((players[i]->GetPosition() + Vector3(0, 0, 0.8f)) - ball->Predict(0)).GetLength() < 2.5f) { // premature optimization is the root of all evil :D

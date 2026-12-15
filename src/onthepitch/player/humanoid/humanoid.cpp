@@ -431,6 +431,9 @@ void Humanoid::Process() {
     float desiredBallHeight = desiredBallPosition.coords[2];
 
     float touchableDistance = 0.4f;
+    if (currentAnim->functionType == e_FunctionType_Deflect) {
+      touchableDistance = 0.22f + 0.18f * GetGoalkeeperSkill();
+    }
 
     float fullBallDistance = (match->GetBall()->Predict(0) - (currentAnim->touchPos + currentAnim->positionOffset)).GetLength();
 
@@ -668,7 +671,8 @@ void Humanoid::Process() {
                            1200 - player->GetStat("physical_reaction") * 400),
                        0.6f);
         }
-        if ((1.0f - veloDifficulty) * (1.0f - reactionDifficulty) < 0.3f) canRetain = false; // too hard!
+        float retainThreshold = 0.7f - GetGoalkeeperSkill() * 0.4f;
+        if ((1.0f - veloDifficulty) * (1.0f - reactionDifficulty) < retainThreshold) canRetain = false; // too hard!
         if (Verbose()) printf("deflect: velodiff: %f, reactiondiff: %f, total diff inv: %f\n", veloDifficulty, reactionDifficulty, (1.0f - veloDifficulty) * (1.0f - reactionDifficulty));
 
         if (canRetain) {
@@ -2278,7 +2282,15 @@ signed int Humanoid::GetBestCheatableAnimID(const DataSet &sortedDataSet, bool u
       // enforce maximum height though
       if (ballPos.coords[2] > 1.8f && ballPos.coords[2] > animBallPos.coords[2] + 0.12f) ballDistanceZ *= 2.0f;
       if (ballPos.coords[2] > 2.6f && ballPos.coords[2] > animBallPos.coords[2] + 0.08f) ballDistanceZ *= 20.0f;
-      if (functionType == e_FunctionType_Deflect) ballDistanceZ *= 0.8f;
+      if (functionType == e_FunctionType_Deflect) {
+        if (touchInfo.useSyntheticBallTarget) {
+          ballDistanceZ *= 0.8f;
+        } else {
+          float gkSkill = GetGoalkeeperSkill();
+          float shotSpeedFactor = NormalizedClamp(ballMovement.GetLength(), 12.0f, 32.0f);
+          ballDistanceZ *= (1.4f - gkSkill * 0.6f) * (1.0f + (1.0f - gkSkill) * shotSpeedFactor * 0.4f);
+        }
+      }
       if (match->GetBallRetainer() == player) ballDistanceZ = 0.0f;
 
       if (ballPos.coords[2] < 0.5f && isBase) ballDistanceZ = std::max(ballDistanceZ - 0.15f, 0.0f); // low balls should be doable with ground level anims, doesn't look that bad :P
@@ -2308,7 +2320,18 @@ signed int Humanoid::GetBestCheatableAnimID(const DataSet &sortedDataSet, bool u
         float radiusCheatOffset = 0.0f;
         float radiusFactor = 0.3f * (1.0f - touchFrameAwkwardness);
 
-        if (functionType == e_FunctionType_Deflect) { radiusFactor *= 1.8f; radiusCheatOffset += 0.4f; }
+        if (functionType == e_FunctionType_Deflect) {
+          if (touchInfo.useSyntheticBallTarget) {
+            radiusFactor *= 1.8f;
+            radiusCheatOffset += 0.4f;
+          } else {
+            float gkSkill = GetGoalkeeperSkill();
+            float shotSpeedFactor = NormalizedClamp(ballMovement.GetLength(), 12.0f, 32.0f);
+            float speedPenalty = 1.0f - (1.0f - gkSkill) * shotSpeedFactor * 0.6f;
+            radiusFactor *= (0.65f + gkSkill * 1.15f) * speedPenalty;
+            radiusCheatOffset += gkSkill * 0.4f * speedPenalty;
+          }
+        }
 
         if (functionType == e_FunctionType_Sliding) { radiusFactor *= 0.2f; radiusCheatOffset = 0.0f; } // prefer sliding without ball touch
         if (functionType == e_FunctionType_Interfere) { radiusFactor *= 1.4f; radiusCheatOffset += 0.2f; }

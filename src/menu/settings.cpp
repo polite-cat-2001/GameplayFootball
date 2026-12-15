@@ -124,6 +124,9 @@ GameplayPage::GameplayPage(Gui2WindowManager *windowManager, const Gui2PageData 
   slider_Quantization = new Gui2Slider(windowManager, "slider_quantization", 0, 0, 30, 6, "8-way-quantization (more D-pad'y)");
   slider_Quantization->AddHelperValue(Vector3(80, 80, 250), "factory setting", _default_QuantizedDirectionBias);
   slider_Quantization->SetValue(GetConfiguration()->GetReal("gameplay_quantizeddirectionbias", _default_QuantizedDirectionBias));
+  slider_GoalkeeperSkill = new Gui2Slider(windowManager, "slider_goalkeeperskill", 0, 0, 30, 6, "goalkeeper skill");
+  slider_GoalkeeperSkill->AddHelperValue(Vector3(80, 80, 250), "factory setting", _default_GoalkeeperSkill);
+  slider_GoalkeeperSkill->SetValue(GetConfiguration()->GetReal("gameplay_goalkeeperskill", _default_GoalkeeperSkill));
 
   Gui2Grid *grid = new Gui2Grid(windowManager, "grid_settings_gameplay", 0, 0, 60, 80);
 
@@ -143,6 +146,7 @@ GameplayPage::GameplayPage(Gui2WindowManager *windowManager, const Gui2PageData 
   grid->AddView(slider_Agility);
   grid->AddView(slider_Acceleration);
   grid->AddView(slider_Quantization);
+  grid->AddView(slider_GoalkeeperSkill);
 
   grid->UpdateLayout(0.5);
   grid->Show();
@@ -177,6 +181,7 @@ void GameplayPage::Exit() {
   GetConfiguration()->Set("gameplay_agilityfactor", slider_Agility->GetValue());
   GetConfiguration()->Set("gameplay_accelerationfactor", slider_Acceleration->GetValue());
   GetConfiguration()->Set("gameplay_quantizeddirectionbias", slider_Quantization->GetValue());
+  GetConfiguration()->Set("gameplay_goalkeeperskill", slider_GoalkeeperSkill->GetValue());
 
   //printf("%f - %f - %f - %f - %f - %f\n", slider_ShortPass_AutoDirection->GetValue(), slider_ShortPass_AutoPower->GetValue(), slider_ThroughPass_AutoDirection->GetValue(), slider_ThroughPass_AutoPower->GetValue(), slider_HighPass_AutoDirection->GetValue(), slider_HighPass_AutoPower->GetValue());
   GetConfiguration()->SaveFile(GetConfigFilename());

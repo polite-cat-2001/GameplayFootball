@@ -14,6 +14,7 @@
 using namespace blunted;
 
 float GetQuantizedDirectionBias();
+float GetGoalkeeperSkill();
 void QuantizeDirection(Vector3 &inputDirection, float bias = 1.0f);
 Vector3 GetProjectedCoord(const Vector3 &pos3D, boost::intrusive_ptr<Camera> camera);
 

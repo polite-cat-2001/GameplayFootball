@@ -58,6 +58,7 @@ class GameplayPage : public Gui2Page {
     Gui2Slider *slider_Agility;
     Gui2Slider *slider_Acceleration;
     Gui2Slider *slider_Quantization;
+    Gui2Slider *slider_GoalkeeperSkill;
 };
 
 class ControllerPage : public Gui2Page {

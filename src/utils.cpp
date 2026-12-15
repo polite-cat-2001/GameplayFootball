@@ -15,6 +15,11 @@ float GetQuantizedDirectionBias() {
   return GetConfiguration()->GetReal("gameplay_quantizeddirectionbias", _default_QuantizedDirectionBias);
 }
 
+float GetGoalkeeperSkill() {
+  if (!GetConfiguration()) return _default_GoalkeeperSkill;
+  return clamp(GetConfiguration()->GetReal("gameplay_goalkeeperskill", _default_GoalkeeperSkill), 0.0f, 1.0f);
+}
+
 void QuantizeDirection(Vector3 &inputDirection, float bias) {
 
   // digitize input

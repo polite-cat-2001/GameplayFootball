@@ -53,6 +53,9 @@ Player *PlayerController::CastPlayer() { return static_cast<Player*>(player); }
 int PlayerController::GetReactionTime_ms() {
   int reactionTime_ms = IController::GetReactionTime_ms();
   if (team->GetHumanGamerCount() == 0) reactionTime_ms += (1.0f - GetMatch()->GetMatchDifficulty()) * 100;
+  if (CastPlayer()->GetFormationEntry().role == e_PlayerRole_GK) {
+    reactionTime_ms += int(round((1.0f - GetGoalkeeperSkill()) * 240.0f));
+  }
   return reactionTime_ms;
 }
 
