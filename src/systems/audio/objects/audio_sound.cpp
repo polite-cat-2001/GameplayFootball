@@ -70,6 +70,13 @@ namespace blunted {
 
   void AudioSound_SoundInterpreter::OnUnload() {
 
+    // The renderer source outlives the Sound object: silence it, or a looping
+    // sound (the crowd) keeps playing after its object is deleted.
+    if (caller->audioSoundBuffer) {
+      caller->SetGain(0.0f);
+      UpdateParams();
+    }
+
     caller->audioSoundBuffer.reset();
     delete caller;
     caller = 0;
