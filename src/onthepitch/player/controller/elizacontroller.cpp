@@ -251,8 +251,10 @@ void ElizaController::RequestCommand(PlayerCommandQueue &commandQueue) {
         }
 
       } else if (team->GetController()->GetSetPieceType() == e_SetPiece_KickOff) {
+        // One-player restart: a low pass back to the nearest teammate in our half.
         actionCommand.desiredFunctionType = e_FunctionType_ShortPass;
-        desiredTargetPosition = player->GetPosition() + player->GetDirectionVec() * 1.0f;
+        desiredTargetPosition = Vector3(player->GetPosition().coords[0] + team->GetSide() * 8.0f,
+                                        player->GetPosition().coords[1] * 0.5f, 0.0f);
 
       } else if (setPieceType == e_SetPiece_FreeKick) {
         if (random(0.0f, 1.0f) > 0.5f) {

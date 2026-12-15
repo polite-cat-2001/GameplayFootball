@@ -4,6 +4,8 @@
 #ifndef _HPP_SETPIECELOGIC
 #define _HPP_SETPIECELOGIC
 
+#include <vector>
+
 #include "../../gamedefines.hpp"
 
 #include "base/math/vector3.hpp"
@@ -142,6 +144,14 @@ PenaltyShotPlan PlanPenaltyShot(const PenaltyAim &aim, float charge,
                                 float spreadAngleRoll, float spreadRadiusRoll);
 PenaltyShotPlan PlanAIPenaltyShot(const PenaltyAim &aim, float charge,
                                   float spreadAngleRoll, float spreadRadiusRoll);
+
+// Selects the best outfield teammate index for a one-player kickoff pass given the taker's
+// position, team side (+1/-1: own half lies along `side * +x`), raw stick direction (length
+// below analogStickDeadzone = neutral), and desired pass distance derived from hold charge.
+// Empty-space protection: neutral or straight-forward input defaults back into our half, and
+// forward-diagonal input clamps into our half so the pass always targets a teammate.
+int SelectKickOffTarget(const std::vector<Vector3> &candidates, const Vector3 &origin,
+                        int side, const Vector3 &stickDirection, float desiredDistance);
 
 }
 

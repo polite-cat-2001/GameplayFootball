@@ -266,4 +266,44 @@ static PenaltyShotPlan PlanPenaltyShotWithSpread(const PenaltyAim &aim, float ch
   return plan;
 }
 
+int SelectKickOffTarget(const std::vector<Vector3> &candidates, const Vector3 &origin,
+                        int side, const Vector3 &stickDirection, float desiredDistance) {
+  if (candidates.empty()) return -1;
+
+  const Vector3 backDir((float)side, 0.0f, 0.0f);
+  Vector3 aimDir = backDir;
+  Vector3 stick2D = stickDirection.Get2D();
+  if (stick2D.GetLength() >= analogStickDeadzone) {
+    Vector3 normStick = stick2D.GetNormalized(backDir);
+    // All teammates start in our own half on kickoff: clamp any forward component into our half
+    // so forward-diagonal aims along the flank and straight-forward falls back behind.
+    if (normStick.coords[0] * side < 0.0f) {
+      normStick.coords[0] = 0.0f;
+    }
+    if (normStick.GetLength() >= 0.25f) {
+      aimDir = normStick.GetNormalized(backDir);
+    }
+  }
+
+  const Vector3 origin2D = origin.Get2D();
+  const Vector3 manualTarget = origin2D + aimDir * clamp(desiredDistance, 1.0f, 60.0f);
+
+  int bestIdx = -1;
+  float bestRating = 10000.0f;
+  for (int i = 0; i < (signed int)candidates.size(); i++) {
+    const Vector3 cand2D = candidates.at(i).Get2D();
+    const float distToManual = (cand2D - manualTarget).GetLength();
+    const float distanceRating =
+        std::pow(NormalizedClamp(distToManual, 0.0f, 35.0f), 0.8f) * 1.0f;
+    const Vector3 toCand = (cand2D - origin2D).GetNormalized(aimDir);
+    const float angleRating = std::fabs(toCand.GetAngle2D(aimDir) / pi) * 0.8f;
+    const float rating = distanceRating + angleRating;
+    if (rating < bestRating) {
+      bestRating = rating;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 }

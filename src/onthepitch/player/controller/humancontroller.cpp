@@ -205,18 +205,47 @@ void HumanController::RequestCommand(PlayerCommandQueue &commandQueue) {
       }
 
       // force set piece methods
+      // One-player kickoff: hold duration drives pass power and target distance (same curve as
+      // a regular short pass), while stick direction picks the teammate in our half with
+      // empty-space protection.
       if (match->IsInSetPiece() && team->GetController()->GetPieceTaker() == player && team->GetController()->GetSetPieceType() == e_SetPiece_KickOff) {
 
         PlayerCommand command;
-
         command.desiredFunctionType = e_FunctionType_ShortPass;
-        command.touchInfo.autoDirectionBias = 1.0f;
-        command.touchInfo.autoPowerBias = 1.0f;
-        command.touchInfo.inputDirection = player->GetDirectionVec(); // dud
-        command.touchInfo.inputPower = 0.1f; // dud
+        command.useDesiredMovement = false;
+        command.useDesiredLookAt = false;
 
-        Vector3 desiredTargetPosition = player->GetPosition() + player->GetDirectionVec() * 1.0f;
-        command.touchInfo.forcedTargetPlayer = AI_GetClosestPlayer(team, desiredTargetPosition, false, CastPlayer());
+        float inputPower = clamp(pow(gaugeFactor, 0.7f), 0.01f, 1.0f);
+        float desiredDistance = clamp(inputPower * 60.0f, 1.0f, 60.0f);
+
+        std::vector<Vector3> candidates;
+        std::vector<Player*> candidatePlayers;
+        std::vector<Player*> players;
+        team->GetActivePlayers(players);
+        for (unsigned int i = 0; i < players.size(); i++) {
+          Player *mate = players.at(i);
+          if (mate == CastPlayer() || mate->GetFormationEntry().role == e_PlayerRole_GK) continue;
+          candidates.push_back(mate->GetPosition());
+          candidatePlayers.push_back(mate);
+        }
+
+        int idx = setpiecelogic::SelectKickOffTarget(candidates, player->GetPosition(),
+                                                     team->GetSide(), hid->GetDirection(),
+                                                     desiredDistance);
+        Player *target = (idx >= 0)
+            ? candidatePlayers.at(idx)
+            : AI_GetClosestPlayer(team, player->GetPosition(), false, CastPlayer());
+
+        Vector3 fallbackDir((float)team->GetSide(), 0.0f, 0.0f);
+        Vector3 targetDir = target
+            ? (target->GetPosition() - player->GetPosition()).Get2D().GetNormalized(fallbackDir)
+            : fallbackDir;
+
+        command.touchInfo.inputDirection = targetDir;
+        command.touchInfo.inputPower = inputPower;
+        command.touchInfo.autoDirectionBias = 1.0f;
+        command.touchInfo.autoPowerBias = GetConfiguration()->GetReal("gameplay_shortpass_autopower", _default_ShortPass_AutoPower);
+        command.touchInfo.forcedTargetPlayer = target;
 
         AI_GetPass(CastPlayer(), command.desiredFunctionType, command.touchInfo.inputDirection, command.touchInfo.inputPower, command.touchInfo.autoDirectionBias, command.touchInfo.autoPowerBias, command.touchInfo.desiredDirection, command.touchInfo.desiredPower, command.touchInfo.targetPlayer, command.touchInfo.forcedTargetPlayer);
 
@@ -875,6 +904,8 @@ void HumanController::_KeeperDistributionCommand(PlayerCommandQueue &commandQueu
     command.touchInfo.aimHeight = keeperHandThrowPeak;
   } else {
     // Low roll: the ground pass auto-assist (AI_GetPass on the forced target) sets the pace.
+    command.touchInfo.autoDirectionBias = 1.0f;
+    command.touchInfo.autoPowerBias = 1.0f;
     float power = clamp(distance / keeperHandRollDist, 0.1f, 1.0f);
     command.touchInfo.inputPower = power;
     command.touchInfo.desiredPower = power;

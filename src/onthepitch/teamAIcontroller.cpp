@@ -724,16 +724,9 @@ void TeamAIController::PrepareSetPiece(e_SetPiece setPiece, int takerTeamID, Pla
           basePos.Normalize(Vector3(team->GetSide(), 0, 0));
           basePos *= 9.4;
         }
+        // One-player restart: no second kickoff player beside the ball. Everyone
+        // stays in their own half; the taker is placed on the ball afterwards.
         players.at(i)->ResetPosition(basePos, match->GetBall()->Predict(0).Get2D());
-
-        // supporting players
-        if (isTakerTeam) {
-          std::vector<Player*> result;
-          AI_GetClosestPlayers(team, Vector3(0), false, result, 2);
-          for (unsigned int i = 0; i < result.size(); i++) {
-            result.at(i)->ResetPosition(Vector3(0, i * 1.4 * team->GetSide(), 0), match->GetBall()->Predict(0).Get2D());
-          }
-        }
       }
       break;
 
@@ -1004,8 +997,14 @@ void TeamAIController::PrepareSetPiece(e_SetPiece setPiece, int takerTeamID, Pla
 void TeamAIController::PositionSetPieceTaker() {
   if (!taker) return;
   Vector3 ballPos = match->GetBall()->Predict(0).Get2D();
-  if (setPieceType == e_SetPiece_ThrowIn || setPieceType == e_SetPiece_KickOff) {
+  if (setPieceType == e_SetPiece_ThrowIn) {
     taker->ResetPosition(ballPos + ballPos.GetNormalized(Vector3(0, -team->GetSide(), 0)) * 0.3f, ballPos);
+  } else if (setPieceType == e_SetPiece_KickOff) {
+    // One-player restart: stand on the opponent side of the ball facing our
+    // own goal, so the back pass is a normal instep kick with the ball in front.
+    Vector3 pos = ballPos + Vector3(-team->GetSide() * 0.3f, 0.0f, 0.0f);
+    Vector3 lookAt = ballPos + Vector3(team->GetSide() * 10.0f, 0.0f, 0.0f);
+    taker->ResetPosition(pos, lookAt);
   } else {
     // Free kick, corner, goal kick and penalty: stand behind the ball along the kick heading,
     // shifted laterally to the strong-foot side, so the taker's kicking foot swings into the ball

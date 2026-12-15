@@ -65,6 +65,53 @@ void AIPenaltySpreadStaysInsideTheGoalFrame() {
         "the maximum AI spread keeps the ball below the crossbar");
 }
 
+void KickOffTargetSelectionFollowsPowerAndProtectsEmptySpace() {
+  // Typical kickoff layout for side == +1 (own half is +x).
+  const Vector3 origin(-0.3f, 0.0f, 0.0f);
+  const std::vector<Vector3> teammates = {
+      Vector3(11.0f,  8.0f, 0.0f), // 0: CM top (near)
+      Vector3(11.0f, -8.0f, 0.0f), // 1: CM bottom (near)
+      Vector3( 6.0f, 15.0f, 0.0f), // 2: LM top flank
+      Vector3( 6.0f,-15.0f, 0.0f), // 3: RM bottom flank
+      Vector3(27.5f,  3.0f, 0.0f), // 4: CB top (deep)
+      Vector3(27.5f, -3.0f, 0.0f), // 5: CB bottom (deep)
+  };
+
+  // Light tap holding toward own goal picks a nearby CM, not the deep CB.
+  int tapBack = SelectKickOffTarget(teammates, origin, 1, Vector3(1.0f, 0.0f, 0.0f), 8.0f);
+  Check(tapBack == 0 || tapBack == 1, "light tap back selects nearby midfielder, not deep CB");
+
+  // Long hold toward own goal reaches the deep CB.
+  int holdBack = SelectKickOffTarget(teammates, origin, 1, Vector3(1.0f, 0.0f, 0.0f), 30.0f);
+  Check(holdBack == 4 || holdBack == 5, "long hold back selects deep defender");
+
+  // Neutral stick defaults back into our half.
+  int neutralTap = SelectKickOffTarget(teammates, origin, 1, Vector3(0.0f, 0.0f, 0.0f), 8.0f);
+  Check(neutralTap == 0 || neutralTap == 1, "neutral tap selects nearby midfielder behind");
+
+  // Forward aim into empty opponent half falls back safely to a teammate behind.
+  int forwardTap = SelectKickOffTarget(teammates, origin, 1, Vector3(-1.0f, 0.0f, 0.0f), 8.0f);
+  Check(forwardTap == 0 || forwardTap == 1, "straight-forward aim falls back to nearby teammate behind");
+
+  // Forward-diagonal aim clamps to the flank on that side instead of empty space.
+  int forwardUp = SelectKickOffTarget(teammates, origin, 1, Vector3(-0.7f, 0.7f, 0.0f), 12.0f);
+  Check(forwardUp == 2, "forward-up aim clamps to upper flank teammate");
+
+  int forwardDown = SelectKickOffTarget(teammates, origin, 1, Vector3(-0.7f, -0.7f, 0.0f), 12.0f);
+  Check(forwardDown == 3, "forward-down aim clamps to lower flank teammate");
+
+  // Mirror check for side == -1 (own half is -x).
+  std::vector<Vector3> mirrored;
+  for (const Vector3 &pos : teammates) {
+    mirrored.push_back(Vector3(-pos.coords[0], pos.coords[1], 0.0f));
+  }
+  const Vector3 mirroredOrigin(0.3f, 0.0f, 0.0f);
+  int tapBackMirrored = SelectKickOffTarget(mirrored, mirroredOrigin, -1, Vector3(-1.0f, 0.0f, 0.0f), 8.0f);
+  Check(tapBackMirrored == 0 || tapBackMirrored == 1, "mirrored light tap back selects nearby midfielder");
+  int holdBackMirrored = SelectKickOffTarget(mirrored, mirroredOrigin, -1, Vector3(-1.0f, 0.0f, 0.0f), 30.0f);
+  Check(holdBackMirrored == 4 || holdBackMirrored == 5, "mirrored long hold back selects deep defender");
+}
+
 }
 
 int main() {
@@ -72,4 +119,5 @@ int main() {
   SetPieceTakerPowerFavorsThreeQuarterStrength();
   PenaltySpreadCanBePlannedFromExplicitRolls();
   AIPenaltySpreadStaysInsideTheGoalFrame();
+  KickOffTargetSelectionFollowsPowerAndProtectsEmptySpace();
 }

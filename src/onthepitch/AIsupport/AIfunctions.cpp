@@ -1108,15 +1108,11 @@ void AI_GetAutoPass(e_FunctionType passType, const Vector3 &vector, Vector3 &res
 
 void AI_GetPass(Player *player, e_FunctionType passType, const Vector3 &inputDirection, float inputPower, float autoDirectionBias, float autoPowerBias, Vector3 &resultingDirection, float &resultingPower, Player *&targetPlayer, Player *forcedTargetPlayer) {
 
-  // cheat for digital input
+  // Keyboard no longer forces full pass auto-direction: the direction assist
+  // setting applies to every device, and the kickoff pass is fully manual.
 
   bool fullAutoDirection = false;
   bool fullAutoPower = false;
-  if (player->GetExternalController()) {
-    if (static_cast<HumanController*>(player->GetExternalController())->GetHIDevice()->GetDeviceType() == e_HIDeviceType_Keyboard) {
-      fullAutoDirection = true;
-    }
-  }
 
   float adaptedAutoDirectionBias = autoDirectionBias;
   float adaptedAutoPowerBias = autoPowerBias;
@@ -1205,9 +1201,12 @@ void AI_GetPass(Player *player, e_FunctionType passType, const Vector3 &inputDir
   Vector3 autoTargetRel = autoTarget - playerPos;
   Vector3 manualTargetRel = manualTarget - playerPos;
 
-  if (forcedTargetPlayer || (fullAutoDirection && fullAutoPower)) {
-    adaptedAutoDirectionBias = 1.0;
-    adaptedAutoPowerBias = 1.0;
+  if (forcedTargetPlayer) {
+    adaptedAutoDirectionBias = 1.0f;
+    adaptedAutoPowerBias = clamp(autoPowerBias, 0.0f, 1.0f);
+  } else if (fullAutoDirection && fullAutoPower) {
+    adaptedAutoDirectionBias = 1.0f;
+    adaptedAutoPowerBias = 1.0f;
   } else {
     // only help when at least somewhat close to target
     float maxAllowedDistance = 50.0f;
