@@ -16,6 +16,12 @@
 
 namespace blunted {
 
+  static AudioRendererFactory g_customRendererFactory = NULL;
+
+  void AudioSystem::SetCustomRendererFactory(AudioRendererFactory factory) {
+    g_customRendererFactory = factory;
+  }
+
   AudioSystem::AudioSystem() : systemType(e_SystemType_Audio) {
     rendererTask = NULL;
   }
@@ -29,7 +35,9 @@ namespace blunted {
     ResourceManagerPool::GetInstance().RegisterManager(e_ResourceType_AudioSoundBuffer, audioSoundBufferResourceManager);
 
     // start thread for renderer
-    if (config.Get("audio_renderer", "openal") == "openal") rendererTask = new OpenALRenderer();
+    const std::string rendererName = config.Get("audio_renderer", "openal");
+    if (rendererName == "custom" && g_customRendererFactory != NULL) rendererTask = g_customRendererFactory();
+    else if (rendererName == "openal") rendererTask = new OpenALRenderer();
     else rendererTask = new MockAudioRenderer();
     rendererTask->Run();
 

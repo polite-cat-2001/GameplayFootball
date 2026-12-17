@@ -21,11 +21,17 @@ namespace blunted {
 
   class AudioRenderer;
 
+  using AudioRendererFactory = AudioRenderer *(*)();
+
   class AudioSystem : public ISystem {
 
     public:
       AudioSystem();
       virtual ~AudioSystem();
+
+      // Host embeddings (e.g. GDExtension) can supply an AudioRenderer that
+      // routes match audio through the host engine's mixer instead of OpenAL.
+      static void SetCustomRendererFactory(AudioRendererFactory factory);
 
       virtual void Initialize(const Properties &config);
       virtual void Exit();
