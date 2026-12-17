@@ -410,7 +410,7 @@ void Humanoid::Process() {
   // ------------------------ EXPERIMENTAL ------------------------------------------------
   bool controlledBallCollision = CastPlayer()->IsControlledBallCollisionTriggered();
   if (controlledBallCollision) CastPlayer()->ResetControlledBallCollisionTrigger();
-  if (enableControlledBallCollisions && controlledBallCollision && currentAnim->touchFrame == -1) {
+  if (enableControlledBallCollisions && !match->GetBallTouchDebug().disableControlledBallCollisions && controlledBallCollision && currentAnim->touchFrame == -1) {
     if (player->GetDebug()) printf("HIT: controlledcollision\n");
     Vector3 currentBallVec = match->GetBall()->GetMovement();
     radian nextBodyAngle = startAngle + currentAnim->anim->GetOutgoingAngle() + currentAnim->anim->GetOutgoingBodyAngle() + currentAnim->rotationSmuggle.end;
@@ -419,12 +419,30 @@ void Humanoid::Process() {
     radian yRot = 0;
     Vector3 touchVec = GetTrapVector(match, CastPlayer(), nextStartPos, nextStartAngle, nextBodyAngle, CalculateOutgoingMovement(currentAnim->positions), currentAnim, currentAnim->frameNum, spatialState, decayingPositionOffset, xRot, yRot);
     if (currentAnim->originatingCommand.modifier & e_PlayerCommandModifier_KnockOn) {
-      touchVec *= 1.35f;//1.2f;
+      const float knockMult = match->GetBallTouchDebug().knockOnMultiplier;
+      touchVec *= knockMult;
+      if (knockMult > 1.35f) touchVec.coords[2] = std::min(touchVec.coords[2], 1.1f);
     }
 
     float bumpyRideBias = 0.0f;
     touchVec = touchVec * (1.0f - bumpyRideBias) + currentBallVec * bumpyRideBias;
     if (player->GetDebug() && bumpyRideBias > 0.01f) printf("bumpyridebias (controlledcollision): %f\n", bumpyRideBias);
+
+    Match::LastTouchDebugInfo dbg;
+    dbg.tick = match->GetIterations();
+    dbg.playerId = player->GetID();
+    dbg.wasControlledCollision = true;
+    dbg.animName = currentAnim->anim ? currentAnim->anim->GetName() : "";
+    dbg.functionType = (int)currentAnim->functionType;
+    dbg.frameNum = currentAnim->frameNum;
+    dbg.touchFrame = currentAnim->touchFrame;
+    dbg.ballDistAtTouch = ballDistanceNow;
+    dbg.actionSmuggleLength = currentAnim->actionSmuggle.GetLength();
+    dbg.actionSmuggleOffsetLength = currentAnim->actionSmuggleOffset.GetLength();
+    dbg.playerSpeed = spatialState.movement.GetLength();
+    dbg.ballPos = match->GetBall()->Predict(0);
+    dbg.touchPos = spatialState.position;
+    match->RecordLastTouchDebug(dbg);
 
     match->GetBall()->Touch(touchVec);
     match->GetBall()->SetRotation(xRot, yRot, 0, 0.2f * (1.0f - bumpyRideBias)); // 0.9
@@ -486,6 +504,22 @@ void Humanoid::Process() {
         (fullBallDistance < touchableDistance &&
          fabs(desiredBallHeight - match->GetBall()->Predict(0).coords[2]) < 1.0f)) {
 
+      Match::LastTouchDebugInfo dbg;
+      dbg.tick = match->GetIterations();
+      dbg.playerId = player->GetID();
+      dbg.wasControlledCollision = false;
+      dbg.animName = currentAnim->anim ? currentAnim->anim->GetName() : "";
+      dbg.functionType = (int)currentAnim->functionType;
+      dbg.frameNum = currentAnim->frameNum;
+      dbg.touchFrame = currentAnim->touchFrame;
+      dbg.ballDistAtTouch = fullBallDistance;
+      dbg.actionSmuggleLength = currentAnim->actionSmuggle.GetLength();
+      dbg.actionSmuggleOffsetLength = currentAnim->actionSmuggleOffset.GetLength();
+      dbg.playerSpeed = spatialState.movement.GetLength();
+      dbg.ballPos = match->GetBall()->Predict(0);
+      dbg.touchPos = currentAnim->touchPos + currentAnim->positionOffset;
+      match->RecordLastTouchDebug(dbg);
+
       radian nextBodyAngle = startAngle + currentAnim->anim->GetOutgoingAngle() + currentAnim->anim->GetOutgoingBodyAngle() + currentAnim->rotationSmuggle.end;
 
       if (currentAnim->functionType == e_FunctionType_Trap || (currentAnim->functionType == e_FunctionType_BallControl && CastPlayer()->HasPossession() == false)) {
@@ -494,7 +528,9 @@ void Humanoid::Process() {
         radian yRot = 0;
         Vector3 touchVec = GetTrapVector(match, CastPlayer(), nextStartPos, nextStartAngle, nextBodyAngle, CalculateOutgoingMovement(currentAnim->positions), currentAnim, currentAnim->frameNum, spatialState, decayingPositionOffset, xRot, yRot);
         if (currentAnim->originatingCommand.modifier & e_PlayerCommandModifier_KnockOn) {
-          touchVec *= 1.35f;
+          const float knockMult = match->GetBallTouchDebug().knockOnMultiplier;
+          touchVec *= knockMult;
+          if (knockMult > 1.35f) touchVec.coords[2] = std::min(touchVec.coords[2], 1.1f);
         }
 
         touchVec = touchVec * (1.0f - bumpyRideBias) + currentBallVec * bumpyRideBias;
@@ -512,7 +548,9 @@ void Humanoid::Process() {
         radian yRot = 0;
         Vector3 touchVec = GetBallControlVector(match->GetBall(), CastPlayer(), nextStartPos, nextStartAngle, nextBodyAngle, CalculateOutgoingMovement(currentAnim->positions), currentAnim, currentAnim->frameNum, spatialState, decayingPositionOffset, xRot, yRot);
         if (currentAnim->originatingCommand.modifier & e_PlayerCommandModifier_KnockOn) {
-          touchVec *= 1.35f;
+          const float knockMult = match->GetBallTouchDebug().knockOnMultiplier;
+          touchVec *= knockMult;
+          if (knockMult > 1.35f) touchVec.coords[2] = std::min(touchVec.coords[2], 1.1f);
         }
 
         touchVec = touchVec * (1.0f - bumpyRideBias) + currentBallVec * bumpyRideBias;
@@ -2785,7 +2823,11 @@ signed int Humanoid::GetBestCheatableAnimID(const DataSet &sortedDataSet, bool u
       smuggleDistance = clamp(smuggleDistance - (cheatDiscardDistance + cheatDiscardDistanceBonus), 0.0f, 100.0);
       smuggleDistance *= 1.0f - adaptedCheatDiscardDistanceMultiplier;
 
-      smuggleDistance = std::min(smuggleDistance, actionSmuggle_ret.GetLength() - maxSmuggleDiscardDistance);
+      if (match->GetBallTouchDebug().fixSmuggleDiscard) {
+        smuggleDistance = std::max(smuggleDistance, std::max(0.0f, actionSmuggle_ret.GetLength() - maxSmuggleDiscardDistance));
+      } else {
+        smuggleDistance = std::min(smuggleDistance, actionSmuggle_ret.GetLength() - maxSmuggleDiscardDistance);
+      }
 
 /* deprecated
       // method 2: force maximum smuggle - discard the rest
@@ -2819,7 +2861,11 @@ signed int Humanoid::GetBestCheatableAnimID(const DataSet &sortedDataSet, bool u
                                         idleVelocity, sprintVelocity - 2.0f),
                         0.6f)) *
               (animTouchFrame_ret * 0.1f);
-          if (functionType != e_FunctionType_BallControl && functionType != e_FunctionType_Trap) allowForwardDistance += 0.1f; // allow pass/shot/intefere anims and such to smuggle forwards more, since their follow-up-movement doesn't matter that much
+          if (functionType != e_FunctionType_BallControl && functionType != e_FunctionType_Trap) {
+            allowForwardDistance += 0.1f; // allow pass/shot/intefere anims and such to smuggle forwards more, since their follow-up-movement doesn't matter that much
+          } else if (match->GetBallTouchDebug().dribbleForwardSmuggleFloor > 0.0f) {
+            allowForwardDistance = std::max(allowForwardDistance, match->GetBallTouchDebug().dribbleForwardSmuggleFloor);
+          }
           if (actionSmuggle_ret.coords[1] < 0.0f) actionSmuggle_ret.coords[1] = clamp(actionSmuggle_ret.coords[1] + shortenForwardDistance, -allowForwardDistance, 0.0f);
         }
         if (discardSidewaysSmuggle) {

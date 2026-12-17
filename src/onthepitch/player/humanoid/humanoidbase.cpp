@@ -50,6 +50,8 @@ HumanoidBase::HumanoidBase(PlayerBase *player, Match *match, boost::intrusive_pt
 
   buf_LowDetailMode = false;
   fetchedbuf_previousSnapshotTime_ms = 0;
+  lastSampledSnapshotTime_ms = 0;
+  hasSampledTemporalPose = false;
 
   currentAnim = new Anim();
   previousAnim = new Anim();
@@ -753,6 +755,41 @@ void HumanoidBase::PreparePutBuffers(unsigned long snapshotTime_ms) {
     if ((selfPos - focusPos).GetLength() > 14.0f) buf_LowDetailMode = true;
   }
 
+  if (match->GetBallTouchDebug().syncHumanoidSmoother) {
+    SampleTemporalPose(buf_animApplyBuffer);
+  }
+}
+
+void HumanoidBase::SampleTemporalPose(AnimApplyBuffer &buf) {
+  if (!buf.anim) return;
+  if (hasSampledTemporalPose && buf.snapshotTime_ms == lastSampledSnapshotTime_ms) {
+    return;
+  }
+
+  unsigned long timeDiff_ms = buf.snapshotTime_ms - fetchedbuf_previousSnapshotTime_ms;
+  timeDiff_ms = clamp(timeDiff_ms, 10, 50);
+  fetchedbuf_previousSnapshotTime_ms = buf.snapshotTime_ms;
+  lastSampledSnapshotTime_ms = buf.snapshotTime_ms;
+  hasSampledTemporalPose = true;
+
+  for (unsigned int i = 0; i < buf_TemporalHumanoidNodes.size(); i++) {
+    buf_TemporalHumanoidNodes.at(i).actualNode->SetPosition(buf_TemporalHumanoidNodes.at(i).cachedPosition, false);
+    buf_TemporalHumanoidNodes.at(i).actualNode->SetRotation(buf_TemporalHumanoidNodes.at(i).cachedOrientation, false);
+  }
+
+  humanoidNode->RecursiveUpdateSpatialData(e_SpatialDataType_Both);
+
+  buf.anim->Apply(nodeMap, buf.frameNum, -1, buf.smooth, buf.smoothFactor, buf.position, buf.orientation, buf.offsets, &movementHistory, timeDiff_ms, buf.noPos, false);
+
+  humanoidNode->RecursiveUpdateSpatialData(e_SpatialDataType_Both);
+
+  for (unsigned int i = 0; i < buf_TemporalHumanoidNodes.size(); i++) {
+    buf_TemporalHumanoidNodes.at(i).cachedPosition = buf_TemporalHumanoidNodes.at(i).actualNode->GetPosition();
+    buf_TemporalHumanoidNodes.at(i).cachedOrientation = buf_TemporalHumanoidNodes.at(i).actualNode->GetRotation();
+
+    buf_TemporalHumanoidNodes.at(i).position.SetValue(buf_TemporalHumanoidNodes.at(i).actualNode->GetPosition(), buf.snapshotTime_ms);
+    buf_TemporalHumanoidNodes.at(i).orientation.SetValue(buf_TemporalHumanoidNodes.at(i).actualNode->GetRotation(), buf.snapshotTime_ms);
+  }
 }
 
 void HumanoidBase::FetchPutBuffers(unsigned long putTime_ms) {
@@ -769,6 +806,20 @@ void HumanoidBase::FetchPutBuffers(unsigned long putTime_ms) {
 
 void HumanoidBase::Put() {
 
+  if (match->GetBallTouchDebug().syncHumanoidSmoother) {
+    if (!hasSampledTemporalPose || lastSampledSnapshotTime_ms != fetchedbuf_animApplyBuffer.snapshotTime_ms) {
+      SampleTemporalPose(fetchedbuf_animApplyBuffer);
+    }
+    const unsigned long putTime_ms = match->GetPreviousPutTime_ms();
+    for (unsigned int i = 0; i < buf_TemporalHumanoidNodes.size(); i++) {
+      buf_TemporalHumanoidNodes.at(i).actualNode->SetPosition(buf_TemporalHumanoidNodes.at(i).position.GetValue(putTime_ms), false);
+      buf_TemporalHumanoidNodes.at(i).actualNode->SetRotation(buf_TemporalHumanoidNodes.at(i).orientation.GetValue(putTime_ms), false);
+    }
+    humanoidNode->RecursiveUpdateSpatialData(e_SpatialDataType_Both);
+    UpdateFullbodyNodes();
+    return;
+  }
+
   //unsigned long timeDiff_ms = match->GetTimeSincePreviousPut_ms();//EnvironmentManager::GetInstance().GetTime_ms() - match->GetPreviousTime_ms();
   // the apply function doesn't know better than that it is displaying snapshot times, so continue this hoax into the timeDiff_ms value. then,
   // the temporalsmoother will convert it to 'realtime' once again
@@ -776,6 +827,8 @@ void HumanoidBase::Put() {
   //printf("diff: %lu\n", timeDiff_ms);
   timeDiff_ms = clamp(timeDiff_ms, 10, 50);
   fetchedbuf_previousSnapshotTime_ms = fetchedbuf_animApplyBuffer.snapshotTime_ms;
+  lastSampledSnapshotTime_ms = fetchedbuf_animApplyBuffer.snapshotTime_ms;
+  hasSampledTemporalPose = true;
 
   for (unsigned int i = 0; i < buf_TemporalHumanoidNodes.size(); i++) {
     // first, restore the previous non-temporal-smoothed values, so the Apply() function can use them for smoothing

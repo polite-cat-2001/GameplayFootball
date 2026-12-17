@@ -151,6 +151,44 @@ class Match {
     void SetSunParams(const Vector3 &position, const Vector3 &color);
     // Debug (F2): park a non-human team's outfield players off the pitch, or restore them (keeper stays).
     void DebugParkOpponents(bool park);
+    // Dribble Lab: park every active player except one (teammates, keepers, opponents) off the pitch.
+    void DebugParkAllExceptHuman(bool park, int keepPlayerId = -1);
+    // Dribble Lab: reset one player + ball in open play at the given position.
+    void DebugResetSoloDribble(int playerId, const Vector3 &playerPos, const Vector3 &ballOffset);
+
+    struct BallTouchDebugConfig {
+      bool syncHumanoidSmoother = true;             // Step 1: feed TemporalSmoother every 10ms tick
+      bool fixSmuggleDiscard = true;                // Step 2: std::max(smuggle, max(0, L - maxDiscard))
+      float dribbleForwardSmuggleFloor = 0.12f;     // Step 3a: min allowForwardDistance for BallControl/Trap (m)
+      bool disableControlledBallCollisions = false; // Step 3b: keep false so pass/cross/GK-throw reception safety net stays active
+      bool fixTurnBallRollout = true;               // Step 4a: ensure ball clears player ahead after turns (180/135/90)
+      bool fixLowSpeedDribbleSpacing = false;       // Step 4b: kept off (preserves tight Close Dribble)
+      float walkDribblePowerScale = 1.06f;          // Step 5a: normal walk/dribble tap punch multiplier (skips Close Dribble)
+      float sprintDribblePowerScale = 1.32f;        // Step 5b: sprint ball push multiplier
+      float knockOnMultiplier = 1.35f;              // Step 5c: double-tap sprint Knock-On multiplier
+      float linearFrictionOverride = 0.0f;          // Step 5d: <=0 uses Ball::linearFriction (2.05 m/s^2)
+    };
+
+    struct LastTouchDebugInfo {
+      unsigned long tick = 0;
+      int playerId = -1;
+      bool wasControlledCollision = false;
+      std::string animName;
+      int functionType = 0;
+      int frameNum = -1;
+      int touchFrame = -1;
+      float ballDistAtTouch = 0.0f;
+      float actionSmuggleLength = 0.0f;
+      float actionSmuggleOffsetLength = 0.0f;
+      float playerSpeed = 0.0f;
+      Vector3 ballPos;
+      Vector3 touchPos;
+    };
+
+    const BallTouchDebugConfig &GetBallTouchDebug() const { return ballTouchDebug; }
+    void SetBallTouchDebug(const BallTouchDebugConfig &cfg) { ballTouchDebug = cfg; }
+    const LastTouchDebugInfo &GetLastTouchDebug() const { return lastTouchDebug; }
+    void RecordLastTouchDebug(const LastTouchDebugInfo &info) { lastTouchDebug = info; }
     // Host pause options: sun (weather) + kit numbers, mirrored to clients.
     void GetMatchEnvironment(NetMatchEnvironment &environment);
     void BroadcastMatchOptions();
@@ -615,6 +653,8 @@ class Match {
     e_MatchPhase matchPhase; // 0 - first half; 1 - second half; 2 - 1st extra time; 3 - 2nd extra time; 4 - penalties
     bool inPlay;
     bool debugRemoveOpponents; // F2 debug: non-human outfield players parked off the pitch
+    BallTouchDebugConfig ballTouchDebug;
+    LastTouchDebugInfo lastTouchDebug;
     e_SetPiece setPieceType;
     bool goalScored; // true after goal scored, false again after next match state change
     bool ballIsInGoal;

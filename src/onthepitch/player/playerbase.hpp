@@ -19,6 +19,7 @@ class PlayerBase {
     PlayerBase(Match *match, PlayerData *playerData);
     virtual ~PlayerBase();
 
+    Match *GetMatch() const { return match; }
     int GetID() const { return id; }
     PlayerData *GetPlayerData() { return playerData; }
 

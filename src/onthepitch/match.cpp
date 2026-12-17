@@ -857,6 +857,75 @@ void Match::DebugParkOpponents(bool park) {
   }
 }
 
+void Match::DebugParkAllExceptHuman(bool park, int keepPlayerId) {
+  Player *keep = nullptr;
+  for (int t = 0; t < 2; t++) {
+    const std::vector<Player*> &players = teams[t]->GetAllPlayers();
+    for (unsigned int p = 0; p < players.size(); p++) {
+      Player *player = players.at(p);
+      if (!player->IsActive()) continue;
+      if (keepPlayerId >= 0) {
+        if (player->GetID() == keepPlayerId) keep = player;
+      } else if (player->GetExternalController() != nullptr) {
+        keep = player;
+      }
+    }
+  }
+  int slot = 0;
+  for (int t = 0; t < 2; t++) {
+    const std::vector<Player*> &players = teams[t]->GetAllPlayers();
+    for (unsigned int p = 0; p < players.size(); p++) {
+      Player *player = players.at(p);
+      if (!player->IsActive() || player == keep) continue;
+      if (park) {
+        player->ResetPosition(Vector3(85.0f + t * 5.0f, -45.0f + slot * 3.5f, 0.0f), Vector3(85.0f + t * 5.0f, 0.0f, 0.0f));
+      } else {
+        Vector3 basePos = player->GetFormationEntry().position * Vector3(-teams[t]->GetSide() * pitchHalfW * 0.7f, -teams[t]->GetSide() * pitchHalfH * 0.7f, 0.0f);
+        player->ResetPosition(basePos, Vector3(0, 0, 0));
+      }
+      slot++;
+    }
+  }
+}
+
+void Match::DebugResetSoloDribble(int playerId, const Vector3 &playerPos, const Vector3 &ballOffset) {
+  Player *target = nullptr;
+  int targetTeam = -1;
+  for (int t = 0; t < 2 && !target; t++) {
+    const std::vector<Player*> &players = teams[t]->GetAllPlayers();
+    for (unsigned int p = 0; p < players.size(); p++) {
+      Player *player = players.at(p);
+      if (!player->IsActive()) continue;
+      if (playerId >= 0 ? (player->GetID() == playerId) : (player->GetExternalController() != nullptr)) {
+        target = player;
+        targetTeam = t;
+        break;
+      }
+    }
+  }
+  if (!target) return;
+
+  SetMatchPhase(e_MatchPhase_1stHalf);
+  StopSetPiece();
+  SetGoalScored(false);
+  SetBallRetainer(nullptr);
+  StartPlay();
+
+  Vector3 lookAt = playerPos + Vector3(5.0f, 0.0f, 0.0f);
+  target->ResetPosition(playerPos, lookAt);
+  if (targetTeam >= 0) {
+    teams[targetTeam]->SelectPlayer(target);
+  }
+  DebugParkAllExceptHuman(true, target->GetID());
+
+  Vector3 ballPos = playerPos + ballOffset;
+  if (ballPos.coords[2] < 0.11f) ballPos.coords[2] = 0.11f;
+  ball->ResetSituation(Vector3(ballPos.coords[0], ballPos.coords[1], 0.0f));
+  ball->SetPosition(ballPos);
+  ball->SetMomentum(Vector3(0.0f, 0.0f, 0.0f));
+  ball->SetRotation(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
 void Match::GetMatchEnvironment(NetMatchEnvironment &environment) {
   GetSunParams(environment.sunPosition, environment.sunColor);
 }

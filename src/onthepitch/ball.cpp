@@ -24,7 +24,7 @@ Ball::Ball(Match *match) : match(match) {
   linearBounce = 0.06f; // bigger = more brake force
   drag = 0.015f; // supercritical air drag k_D (m^-1) above ~15 m/s
   friction = 0.013f; // balanced grass rolling drag (3x less than original 0.04f, slows flank passes cleanly)
-  linearFriction = 1.65f; // balanced grass rolling resistance m/s^2
+  linearFriction = 2.05f; // tuned grass rolling resistance m/s^2 for rhythmic dribble braking without bogging passes
   gravity = -9.81f;
   grassHeight = 0.025f;
 
@@ -225,13 +225,17 @@ BallSpatialInfo Ball::CalculatePrediction() {
 
     if (onGrass && groundFriction_enabled) {
       float adaptedFriction = friction * grassInfluenceBias;
+      const float effectiveLinearFriction =
+          (match && match->GetBallTouchDebug().linearFrictionOverride > 0.0f)
+              ? match->GetBallTouchDebug().linearFrictionOverride
+              : linearFriction;
 
       Vector3 xy = momentumPredict.Get2D();
       float velo = xy.GetLength();
 
       if (velo > 1e-4f) {
         float newVelo = velo - adaptedFriction * velo * velo * timeStep;
-        newVelo = std::max(newVelo - (linearFriction * grassInfluenceBias * timeStep), 0.0f);
+        newVelo = std::max(newVelo - (effectiveLinearFriction * grassInfluenceBias * timeStep), 0.0f);
         xy = xy * (newVelo / velo);
         momentumPredict.coords[0] = xy.coords[0];
         momentumPredict.coords[1] = xy.coords[1];

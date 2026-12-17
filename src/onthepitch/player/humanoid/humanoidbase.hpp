@@ -210,6 +210,7 @@ class HumanoidBase {
     void PreparePutBuffers(unsigned long snapshotTime_ms);
     void FetchPutBuffers(unsigned long putTime_ms);
     void Put();
+    void SampleTemporalPose(AnimApplyBuffer &buf);
 
     virtual void CalculateGeomOffsets();
     void SetOffset(const std::string &nodeName, float bias, const Quaternion &orientation, bool isRelative = false);
@@ -337,6 +338,8 @@ class HumanoidBase {
     AnimApplyBuffer fetchedbuf_animApplyBuffer;
 
     unsigned long fetchedbuf_previousSnapshotTime_ms;
+    unsigned long lastSampledSnapshotTime_ms;
+    bool hasSampledTemporalPose;
 
     bool fetchedbuf_LowDetailMode;
     int fetchedbuf_bodyUpdatePhase;

@@ -207,7 +207,7 @@ void GetDifficultyFactors(Match *match, Player *player, const Vector3 &positionO
   if (Verbose()) printf("skill multiplier: %f.. makes for result: distancefactor: %f; heightfactor: %f; ballmovementfactor: %f\n", skillPenaltyMultiplier, distanceFactor, heightFactor, ballMovementFactor);
 }
 
-Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStartPos, radian nextStartAngle, radian nextBodyAngle, const Vector3 &outgoingMovement, const Anim *currentAnim, int frameNum, const SpatialState &spatialState, const Vector3 &positionOffset, radian &xRot, radian &yRot, float ffoOffset) {
+Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStartPos, radian nextStartAngle, radian nextBodyAngle, const Vector3 &outgoingMovement, const Anim *currentAnim, int frameNum, const SpatialState &spatialState, const Vector3 &positionOffset, radian &xRot, radian &yRot, float ffoOffset, bool isTrap) {
 
   // part of the resulting direction is physics, the other part is anim/controller. so originatingBias is only applied on the (1.0 - physicsBias) part of the result
   float physicsBias = 0.7f;
@@ -293,8 +293,16 @@ Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStar
   timeToGo += physicsDelayTime * physicsBias + desiredDelayTime * (1.0f - physicsBias);
   timeToGo += defaultTouchOffset_ms * 0.001f;//0.08f; // time into next anim where we want to hit the ball
 
+  const Match::BallTouchDebugConfig &touchDbg = player->GetMatch()->GetBallTouchDebug();
+  float veloBias = NormalizedClamp(velocity, walkVelocity, sprintVelocity - 0.8f); // this multiplier only applies to high velocities
+
   float divisor = timeToGo * (0.38f + 0.02f * player->GetStat("technical_dribble")); // higher == closer
-  divisor *= 1.1f * 1.10f; // rescaled for balanced grass rolling friction (0.013 / 1.65)
+  if (touchDbg.fixLowSpeedDribbleSpacing) {
+    // Only apply the extra 1.10x divisor drag where high-speed powerMultiplier compensates for it.
+    divisor *= 1.1f * (1.0f + 0.10f * veloBias);
+  } else {
+    divisor *= 1.1f * 1.10f; // rescaled for balanced grass rolling friction (0.013 / 1.65)
+  }
 
   // to get the ball to the planned position in timeToGo seconds, we need to do some pow() magic, since the ball also slows down faster at higher ball velos
   float power = std::pow((toPlannedBall.GetLength() / divisor), 0.7f);
@@ -309,8 +317,49 @@ Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStar
 
   //if (player->GetDebug()) printf("tech ballctrl: %f\n", player->GetStat("technical_ballcontrol"));
   float powerMultiplier = 1.16f - (player->GetStat("technical_ballcontrol") * 0.03f);
-  float veloBias = NormalizedClamp(velocity, walkVelocity, sprintVelocity - 0.8f); // this multiplier only applies to high velocities
   powerMultiplier = 1.0f * (1.0f - veloBias) + powerMultiplier * veloBias;
+
+  // Step 5a/5b: live-tunable walk tap impulse (skipping Close Dribble) & sprint push.
+  // Scoped strictly to dribbling (!isTrap) so receiving passes/crosses/GK throws stays cushioned.
+  if (!isTrap) {
+    if (touchDbg.walkDribblePowerScale != 1.0f &&
+        currentAnim->originatingCommand.desiredVelocityFloat >= dribbleWalkSwitch &&
+        outgoingMovement.GetLength() > 0.5f) {
+      const float walkBias = 1.0f - veloBias;
+      powerMultiplier *= 1.0f + (touchDbg.walkDribblePowerScale - 1.0f) * walkBias;
+    }
+    if (touchDbg.sprintDribblePowerScale != 1.0f && veloBias > 0.0f) {
+      powerMultiplier *= 1.0f + (touchDbg.sprintDribblePowerScale - 1.0f) * veloBias;
+    }
+  }
+
+  if (!isTrap && (touchDbg.fixTurnBallRollout || touchDbg.fixLowSpeedDribbleSpacing)) {
+    const Vector3 outDir = Vector3(0, -1, 0).GetRotated2D(nextBodyAngle);
+    const Vector3 ballPos2D = ball->Predict(0).Get2D();
+    const float remTime = std::max(0.12f, (currentAnim->anim->GetEffectiveFrameCount() - frameNum) * 0.01f);
+    const float turnDot = spatialState.directionVec.GetDotProduct(outDir);
+    const float ballAheadNow = (ballPos2D - spatialState.position).GetDotProduct(outDir);
+    const bool isTurn = (turnDot < 0.7f) || (ballAheadNow < 0.10f);
+    const bool applyTurn = touchDbg.fixTurnBallRollout && isTurn;
+    const bool applyWalkLead = touchDbg.fixLowSpeedDribbleSpacing && !isTurn &&
+                               (outgoingMovement.GetLength() > 0.5f) && (velocity < walkVelocity + 0.5f);
+    if (applyTurn || applyWalkLead) {
+      const float desiredLead = applyTurn ? 0.36f : 0.38f;
+      const Vector3 targetEnd = nextStartPos + outDir * desiredLead;
+      const Vector3 toEnd = targetEnd - ballPos2D;
+      if (toEnd.GetDotProduct(outDir) > 0.05f) {
+        // Account for rolling friction (~1.8 m/s^2 effective) + 1-tick launch latency over remTime.
+        const float effTime = std::max(0.10f, remTime - 0.01f);
+        const float minLaunchSpeed = std::min(7.2f, toEnd.GetLength() / effTime + 0.5f * 2.1f * effTime);
+        if (power * powerMultiplier < minLaunchSpeed) {
+          power = minLaunchSpeed / std::max(0.5f, powerMultiplier);
+          if (applyTurn) {
+            direction = toEnd.GetNormalized(outDir);
+          }
+        }
+      }
+    }
+  }
 
   Vector3 touchVec = direction * power * powerMultiplier + Vector3(0, 0, height);
 /*
@@ -342,8 +391,8 @@ Vector3 GetTrapVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float ballMovementFactor = 0.0f; // how much of the current ball movement is maintained
   GetDifficultyFactors(match, player, positionOffset, distanceFactor, heightFactor, ballMovementFactor);
 
-  // base vector to start with
-  Vector3 ballControl = GetBallControlVector(ball, player, nextStartPos, nextStartAngle, nextBodyAngle, outgoingMovement, currentAnim, frameNum, spatialState, positionOffset, xRot, yRot, distanceFactor);
+  // base vector to start with (isTrap = true keeps reception soft, skipping dribble push/turn rollout boosts)
+  Vector3 ballControl = GetBallControlVector(ball, player, nextStartPos, nextStartAngle, nextBodyAngle, outgoingMovement, currentAnim, frameNum, spatialState, positionOffset, xRot, yRot, distanceFactor, true);
 
   ballControl.coords[2] += ball->GetMovement().coords[2] * heightFactor * 1.0f +
                            heightFactor * 4.0f;
@@ -401,14 +450,14 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float posFactor = 0.78f + 0.22f * positionOffsetPowerFactor;
 
   float shotStat = player->GetStat("physical_shotpower");
-  float baseMin = (shotType == e_ShotType_Curl) ? 26.0f : 20.0f;
+  float baseMin = (shotType == e_ShotType_Curl) ? 23.0f : 20.0f;
   float baseMax = 30.0f + shotStat * 6.0f; // 30.0..36.0 m/s (~108..130 km/h clean strike)
   float rawPower = baseMin + (baseMax - baseMin) * std::pow(charge, 0.85f);
 
   // a chip always arcs, so it is never treated as a driven ground shot; a penalty aims at the
   // reticle height regardless of charge; a set-piece shot carries its own velocity.
   bool groundShot = !useAimTarget && !useSetPieceLaunch && setpiecelogic::IsGroundShot(charge) && shotType != e_ShotType_Chip;
-  if (groundShot && !isHeader) {
+  if (groundShot && !isHeader && shotType != e_ShotType_Curl) {
     // Crisp low-driven foot tap BEFORE dirPenalty and poseCap, so 180-deg turns & headers stay physically bounded.
     float drivenFloor = _default_Shot_GroundPower + shotStat * 3.5f;
     rawPower = std::max(rawPower, drivenFloor);
@@ -477,6 +526,10 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   if (isHeader && !useAimTarget && !useSetPieceLaunch) {
     // Headers aim down toward corners/bottom half on a tap, rising smoothly with charge.
     aimHeight = 0.40f + (goalHeight + 0.5f - 0.40f) * charge;
+  } else if (shotType == e_ShotType_Curl && !useAimTarget && !useSetPieceLaunch) {
+    // Smooth continuous height curve for finesse curlers (no abrupt cliff at GroundChargeMax):
+    // low tap -> bottom corner (~0.5-0.8m), ~0.70 charge -> upper corner (~1.9-2.0m), 0.90+ -> over bar.
+    aimHeight = 0.20f + 2.55f * std::pow(charge, 1.35f);
   }
   float aimLateral = useAimTarget
                          ? currentAnim->originatingCommand.touchInfo.aimLateral
@@ -506,7 +559,18 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   } else if (flatTurfShot) {
     desiredShot = aimDir * vHoriz;
   } else {
-    float vz = (aim.coords[2] - from.coords[2]) / std::max(estFlightTime, 0.05f) + 0.5f * _default_Shot_Gravity * estFlightTime;
+    float vz;
+    if (shotType == e_ShotType_Curl || useAimTarget) {
+      // Compensate vertical air drag so edge-of-box (16m) and long-range (27m) curlers reach
+      // consistent heights for the same charge without needing artificial sky-boosts.
+      float a = dragK * horizDist;
+      float climbFactor = (a > 0.001f) ? ((1.0f - std::exp(-a)) / a) : 1.0f;
+      float gravFactor = 1.0f - 0.22f * std::min(a, 1.2f);
+      vz = ((aim.coords[2] - from.coords[2]) + 0.5f * _default_Shot_Gravity * gravFactor * estFlightTime * estFlightTime) /
+           std::max(estFlightTime * climbFactor, 0.05f);
+    } else {
+      vz = (aim.coords[2] - from.coords[2]) / std::max(estFlightTime, 0.05f) + 0.5f * _default_Shot_Gravity * estFlightTime;
+    }
     float minVz = useAimTarget ? -std::numeric_limits<float>::max() : (isHeader ? -6.0f : -1.5f);
     vz = clamp(vz, minVz, maxLift);
     desiredShot = aimDir * vHoriz + Vector3(0.0f, 0.0f, vz);
@@ -537,7 +601,17 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float worstCasePower =
       power * (1.0f - difficultyFactor * 0.22f);
 
-  Vector3 worstCaseShot = (worstCaseDirection + Vector3(0, 0, worstCaseHeight)).GetNormalized() * worstCasePower;
+  Vector3 worstCaseShot;
+  if (shotType == e_ShotType_Curl) {
+    // Keep curl miss elevation relative to the planned arc instead of yanking close-range
+    // curlers up toward a fixed ~20-deg launch angle over the crossbar.
+    float desiredSlope = desiredShot.coords[2] / std::max(desiredShot.Get2D().GetLength(), 1.0f);
+    float curlMissSlope = desiredSlope + std::pow(difficultyFactor, 0.8f) * 0.14f;
+    Vector3 wcDir2D = worstCaseDirection.Get2D().GetNormalized(aimDir);
+    worstCaseShot = (wcDir2D + Vector3(0.0f, 0.0f, curlMissSlope)).GetNormalized() * worstCasePower;
+  } else {
+    worstCaseShot = (worstCaseDirection + Vector3(0, 0, worstCaseHeight)).GetNormalized() * worstCasePower;
+  }
   if (Verbose()) {
     worstCaseShot.Print();
     printf("^ shot: worstcase\n");
@@ -611,9 +685,6 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
     float aimOut = clamp(std::atan2(bendEst, std::max(horizDist, 1.0f)) * 1.05f * aimScale, 0.0f, 0.30f);
 
     shot.Rotate2D(signSide(plannedCurl) * aimOut);
-    if (!flatTurfShot && shot.coords[2] > 0.1f) {
-      shot.coords[2] *= 1.07f;
-    }
     zRot = -plannedCurl * curlSpin;
   } else if (shotType == e_ShotType_Chip) {
     Vector3 chipHorizontal(shot.coords[0], shot.coords[1], 0.0f);
