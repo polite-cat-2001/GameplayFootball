@@ -3124,7 +3124,9 @@ void Match::UpdateKeeperState() {
           // flows to a field player (spec В§8.5, #32).
           keeperStates[t] = e_KeeperState_Returning;
           ReleaseKeeperControl(t);
-        } else if (actualTime_ms - keeperHandsStart_ms[t] >= (unsigned long)keeperSixSecond_ms) {
+        } else if (actualTime_ms - keeperHandsStart_ms[t] >= (unsigned long)keeperSixSecond_ms &&
+                   goalie->GetCurrentFunctionType() != e_FunctionType_ShortPass &&
+                   goalie->GetCurrentFunctionType() != e_FunctionType_HighPass) {
           // Six seconds are up: the keeper puts the ball down at his feet and carries on as a
           // field player (Hands -> Outfield) instead of hoofing it away (spec В§8.6, #32).
           KeeperDropToFeet(t);
@@ -3683,7 +3685,13 @@ void Match::CheckBallCollisions() {
 
       bool directionChangedUnexpectedly = false;
       if (onlyWhenDirectionChangedUnexpectedly) {
-        float unexpectedDistance = (GetMentalImage(players[i]->GetController()->GetReactionTime_ms() + players[i]->GetFrameNum() * 10)->GetBallPrediction(1000) - GetBall()->Predict(1000)).GetLength(); // mental image from when the anim began
+        // For an active deflect/catch animation, compare against the mental image from when the
+        // animation started (frameNum * 10), not before the shot (+ reactionTime_ms) — otherwise
+        // close-range shots look "unexpected" and bounce off the keeper's shins before touchFrame.
+        const int lookback_ms = (players[i]->GetCurrentFunctionType() == e_FunctionType_Deflect)
+            ? (players[i]->GetFrameNum() * 10)
+            : (players[i]->GetController()->GetReactionTime_ms() + players[i]->GetFrameNum() * 10);
+        float unexpectedDistance = (GetMentalImage(lookback_ms)->GetBallPrediction(1000) - GetBall()->Predict(1000)).GetLength();
         if (unexpectedDistance > 0.5f) directionChangedUnexpectedly = true;
       }
       // todo: this is the temp workaround version

@@ -60,6 +60,7 @@ class HumanController : public PlayerController {
     bool _IsKeeperHands();
     bool _IsKeeperOutfield();
     void _KeeperDistributionCommand(PlayerCommandQueue &commandQueue);
+    void _KeeperDropKickCommand(PlayerCommandQueue &commandQueue, bool toCentre, const Vector3 &aim, float charge);
     void _KeeperClearKickCommand(PlayerCommandQueue &commandQueue);
     float _KeeperChargeRatio() const;
 

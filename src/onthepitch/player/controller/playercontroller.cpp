@@ -243,16 +243,26 @@ void PlayerController::_KeeperDeflectCommand(PlayerCommandQueue &commandQueue, b
 
   if (CastPlayer()->GetFormationEntry().role != e_PlayerRole_GK) return;
   if (!penaltyDive &&
-      match->GetBall()->Predict(400).GetDistance(player->GetPosition()) > ballDistanceOptimizeThreshold + 10.0f) return;
+      match->GetBall()->Predict(400).GetDistance(player->GetPosition()) > ballDistanceOptimizeThreshold + 16.0f) return;
 
   // can't use hands if teammate intentionally kicked ball to us
   if (match->GetLastTouchTeamID() == team->GetID() && match->GetLastTouchPlayer() != CastPlayer() && match->GetLastTouchTeamID(e_TouchType_Intentional_Kicked) == team->GetID()) return;
 
   if (match->GetBallRetainer() != 0) return;
 
-  // can't use hands outside of the keeper's penalty box (shared with the keeper layer, #31)
-  if (fabs(match->GetBall()->Predict(160).coords[1]) > keeperBoxHalfWidth) return;
-  if (match->GetBall()->Predict(160).coords[0] * -team->GetSide() > -pitchHalfW + keeperBoxDepth) return;
+  // can't use hands outside of the keeper's penalty box (shared with the keeper layer, #31);
+  // keep the keeper inside/at the edge of the box AND check both short (160ms) and medium (650ms)
+  // horizons (the exact touch-frame ball position is enforced strictly in Humanoid::GetBestCheatableAnimID).
+  const Vector3 gkPos = player->GetPosition();
+  const bool keeperNearBox = (fabs(gkPos.coords[1]) <= keeperBoxHalfWidth + 0.4f) &&
+                             (gkPos.coords[0] * -team->GetSide() <= -pitchHalfW + keeperBoxDepth + 0.4f);
+  const Vector3 b160 = match->GetBall()->Predict(160);
+  const Vector3 b650 = match->GetBall()->Predict(650);
+  const Vector3 b800 = match->GetBall()->Predict(800);
+  const bool inBox160 = (fabs(b160.coords[1]) <= keeperBoxHalfWidth) && (b160.coords[0] * -team->GetSide() <= -pitchHalfW + keeperBoxDepth);
+  const bool inBox650 = (fabs(b650.coords[1]) <= keeperBoxHalfWidth) && (b650.coords[0] * -team->GetSide() <= -pitchHalfW + keeperBoxDepth);
+  const bool inBox800 = (fabs(b800.coords[1]) <= keeperBoxHalfWidth) && (b800.coords[0] * -team->GetSide() <= -pitchHalfW + keeperBoxDepth);
+  if (!penaltyDive && (!keeperNearBox || (!inBox160 && !inBox650 && !inBox800))) return;
 
   PlayerCommand command;
   command.desiredFunctionType = e_FunctionType_Deflect;

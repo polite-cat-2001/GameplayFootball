@@ -179,6 +179,63 @@ void GoalieDefaultStrategy::RequestInput(const MentalImage *mentalImage, Vector3
 
       targetPos.coords[0] = clamp(targetPos.coords[0], -pitchHalfW + 0.2f, pitchHalfW - 0.2f); // not very useful to stand behind backline
 
+      // Cross-claim AI: come out off the goal line to claim high crosses & corners flying through
+      // the keeper's aerial control zone (5.8..10.5 m by GK skill, +-8.5 m wide) whenever the
+      // keeper can reach the catch height (1.55..2.75 m) first — enabling mixamo_catch_out_jump
+      // and mixamo_catch_top_jump in real matches without suicidal rush-outs.
+      if (match->GetBallRetainer() == 0 &&
+          (applyRushOut || controller->GetFadingTeamPossessionAmount() < 1.05f)) {
+        const float gkSkill = clamp(GetGoalkeeperSkill(), 0.15f, 1.0f);
+        const float claimDepth = applyRushOut ? 13.5f : (5.8f + 4.7f * gkSkill);
+        const float claimHalfW = applyRushOut ? 11.5f : 8.5f;
+        const int side = team->GetSide();
+
+        float maxArcZ = mentalImage->GetBallPrediction(0).coords[2];
+        for (int t_ms = 100; t_ms <= 1600; t_ms += 150) {
+          maxArcZ = std::max(maxArcZ, mentalImage->GetBallPrediction(t_ms).coords[2]);
+        }
+
+        if (maxArcZ >= 1.80f) {
+          bool foundClaim = false;
+          Vector3 claimPos(0);
+          for (int t_ms = 350; t_ms <= 1650; t_ms += 100) {
+            const Vector3 bp = mentalImage->GetBallPrediction(t_ms);
+            const float depthFromGoal = pitchHalfW - bp.coords[0] * side;
+            if (depthFromGoal < 0.4f || depthFromGoal > claimDepth) continue;
+            if (fabs(bp.coords[1]) > claimHalfW) continue;
+            if (bp.coords[2] < 1.55f || bp.coords[2] > 2.75f) continue;
+
+            // Check whether the keeper can physically arrive before the ball drops through the zone.
+            const unsigned int gkTime_ms = AI_GetTimeNeededForDistance_ms(
+                player->GetPosition(), player->GetMovement(), bp.Get2D(),
+                player->GetMaxVelocity(), false, -1, false).optimistic_ms;
+            const unsigned int safetyMargin_ms = applyRushOut ? 0u : 80u;
+            if (gkTime_ms + safetyMargin_ms > (unsigned int)t_ms) continue;
+
+            // Anti-suicide check: if an attacker is already right under a deeper cross well before
+            // the keeper could arrive, stay on the goal line to save the header instead.
+            if (!applyRushOut && depthFromGoal > 6.5f) {
+              Player *closestOpp = AI_GetClosestPlayer(controller->GetOppTeam(), bp.Get2D(), false, 0);
+              if (closestOpp) {
+                const float oppDist = (closestOpp->GetPosition() - bp.Get2D()).GetLength();
+                const unsigned int oppTime_ms = (unsigned int)((oppDist / std::max(5.5f, closestOpp->GetMaxVelocity())) * 1000.0f);
+                if (oppTime_ms + 160u < gkTime_ms) continue;
+              }
+            }
+
+            claimPos = bp.Get2D();
+            foundClaim = true;
+            break;
+          }
+
+          if (foundClaim) {
+            targetPos = claimPos;
+            targetPos.coords[0] = clamp(targetPos.coords[0], -pitchHalfW + 0.3f, pitchHalfW - 0.3f);
+            maxVelocity = sprintVelocity;
+          }
+        }
+      }
+
     } else {
 
       // intercept ball

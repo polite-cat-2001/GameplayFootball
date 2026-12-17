@@ -72,12 +72,17 @@ void HumanController::RequestCommand(PlayerCommandQueue &commandQueue) {
   _GetHidInput(rawInputDirection, rawInputVelocityFloat);
   _SetInput(rawInputDirection, rawInputVelocityFloat);
 
-  // Keeper foot clear (#32): the ball was dropped on the button; once it has settled at the
-  // keeper's feet, execute the intent through the normal kick path.
+  // Keeper foot clear (#32): if still holding the ball, launch the one-piece Mixamo drop-kick;
+  // otherwise fall back to the dropped-at-feet kick path once the ball has settled.
   if (keeperClearArmed) {
     actionMode = 0;
     gauge_ms = 0;
     actionBufferTime_ms = 0;
+    if (_IsKeeperHands()) {
+      _KeeperDropKickCommand(commandQueue, keeperClearButton == e_ButtonFunction_Shot, keeperClearAim, keeperClearCharge);
+      keeperClearArmed = false;
+      return;
+    }
     if (_IsKeeperOutfield() && CastPlayer()->HasPossession()) {
       _KeeperClearKickCommand(commandQueue);
       keeperClearArmed = false;
@@ -177,23 +182,11 @@ void HumanController::RequestCommand(PlayerCommandQueue &commandQueue) {
         return;
       }
       if (_IsKeeperHands() && actionButton == e_ButtonFunction_HighPass) {
-        match->KeeperDropToFeet(team->GetID());
-        keeperClearArmed = true;
-        keeperClearButton = e_ButtonFunction_HighPass;
-        keeperClearCharge = _KeeperChargeRatio();
-        keeperClearAim = inputDirection.Get2D().GetNormalized(CastPlayer()->GetDirectionVec().Get2D());
-        keeperClearArmedTime_ms = match->GetActualTime_ms();
+        Vector3 clearAim = inputDirection.Get2D().GetNormalized(CastPlayer()->GetDirectionVec().Get2D());
+        _KeeperDropKickCommand(commandQueue, false, clearAim, _KeeperChargeRatio());
         actionMode = 0;
         gauge_ms = 0;
         actionBufferTime_ms = 0;
-        PlayerCommand idle;
-        idle.desiredFunctionType = e_FunctionType_Movement;
-        idle.useDesiredMovement = true;
-        idle.desiredDirection = CastPlayer()->GetDirectionVec();
-        idle.desiredVelocityFloat = idleVelocity;
-        idle.useDesiredLookAt = true;
-        idle.desiredLookAt = CastPlayer()->GetPosition() + CastPlayer()->GetDirectionVec() * 10.0f;
-        commandQueue.push_back(idle);
         return;
       }
 
@@ -612,10 +605,10 @@ void HumanController::Process() {
       }
 
       if (hid->GetButton(e_ButtonFunction_Shot) && !hid->GetPreviousButtonState(e_ButtonFunction_Shot)) {
-        match->KeeperDropToFeet(team->GetID());
         keeperClearArmed = true;
         keeperClearButton = e_ButtonFunction_Shot;
         keeperClearCharge = 1.0f;
+        keeperClearAim = Vector3(-team->GetSide(), 0, 0);
         keeperClearArmedTime_ms = match->GetActualTime_ms();
       }
 
@@ -867,14 +860,16 @@ void HumanController::_KeeperDistributionCommand(PlayerCommandQueue &commandQueu
                                                   keeperHandRollDist, keeperHandThrowDist, chargeRatio);
   Player *target = (idx >= 0) ? candidatePlayers.at(idx) : 0;
 
-  // Hand throw (ShortPass): tap = low roll to the nearest, hold = overhand throw to the furthest.
-  // Uses the existing throw clip, so the ball stays in the hands until the release frame.
+  // Hand throw (ShortPass): tap = low grass roll (Mixamo roll, specialvar1=1),
+  // hold = overhand throw (Mixamo overhand, HighPass specialvar1=1).
   bool isThrow = gauge_ms >= keeperHandThrowCharge_ms;
 
   PlayerCommand command;
-  command.desiredFunctionType = e_FunctionType_ShortPass;
+  command.desiredFunctionType = isThrow ? e_FunctionType_HighPass : e_FunctionType_ShortPass;
+  command.useSpecialVar1 = true;
+  command.specialVar1 = 1;
+  command.forceIncomingVelocityIdle = true;
   command.useDesiredMovement = false;
-  command.useDesiredLookAt = false;
   command.touchInfo.targetPlayer = target;
   command.touchInfo.forcedTargetPlayer = target;
   command.touchInfo.autoDirectionBias = 0.0f;
@@ -888,6 +883,8 @@ void HumanController::_KeeperDistributionCommand(PlayerCommandQueue &commandQueu
     distance = toTarget.GetLength();
     direction = toTarget.GetNormalized(aim);
   }
+  command.useDesiredLookAt = true;
+  command.desiredLookAt = (CastPlayer()->GetPosition() + direction * 20.0f).Get2D();
   command.touchInfo.inputDirection = direction;
   command.touchInfo.desiredDirection = direction;
 
@@ -914,6 +911,50 @@ void HumanController::_KeeperDistributionCommand(PlayerCommandQueue &commandQueu
   commandQueue.push_back(command);
 
   // Hand off control to the addressee immediately (spec §8.7, #32).
+  if (target) team->SelectPlayer(target);
+}
+
+void HumanController::_KeeperDropKickCommand(PlayerCommandQueue &commandQueue, bool toCentre, const Vector3 &aim, float charge) {
+  Player *target = 0;
+  if (!toCentre) {
+    std::vector<Vector3> candidates;
+    std::vector<Player*> candidatePlayers;
+    std::vector<Player*> players;
+    team->GetActivePlayers(players);
+    for (unsigned int i = 0; i < players.size(); i++) {
+      Player *mate = players.at(i);
+      if (mate == CastPlayer() || mate->GetFormationEntry().role == e_PlayerRole_GK) continue;
+      candidates.push_back(mate->GetPosition());
+      candidatePlayers.push_back(mate);
+    }
+    int idx = keeperlogic::SelectDistributionTarget(candidates, CastPlayer()->GetPosition(), aim,
+                                                    keeperHandRollDist, keeperHandThrowDist, charge);
+    target = (idx >= 0) ? candidatePlayers.at(idx) : 0;
+  }
+
+  Vector3 direction = toCentre ? Vector3(-team->GetSide(), 0, 0) : aim;
+  float power = toCentre ? keeperCenterClearPower : clamp(0.25f + charge * 0.6f, 0.25f, 0.85f);
+
+  PlayerCommand command;
+  command.desiredFunctionType = e_FunctionType_HighPass;
+  command.useSpecialVar1 = true;
+  command.specialVar1 = 2; // mixamo_gk_drop_kick.anim
+  command.forceIncomingVelocityIdle = true;
+  command.useDesiredMovement = false;
+  command.useDesiredLookAt = true;
+  command.desiredLookAt = (CastPlayer()->GetPosition() + direction * 30.0f).Get2D();
+  command.touchInfo.inputDirection = direction;
+  command.touchInfo.inputPower = power;
+  command.touchInfo.desiredDirection = direction;
+  command.touchInfo.desiredPower = power;
+  command.touchInfo.autoDirectionBias = 0.0f;
+  command.touchInfo.autoPowerBias = 0.0f;
+  command.touchInfo.aimHeight = keeperKickLoft;
+  command.touchInfo.useAimHeight = true;
+  command.touchInfo.targetPlayer = target;
+  command.touchInfo.forcedTargetPlayer = target;
+  command.touchInfo.forceTouch = true;
+  commandQueue.push_back(command);
   if (target) team->SelectPlayer(target);
 }
 

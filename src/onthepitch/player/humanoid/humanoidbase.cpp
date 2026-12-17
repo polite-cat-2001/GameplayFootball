@@ -2025,7 +2025,11 @@ bool HumanoidBase::CompareCatchOrDeflect(int animIndex1, int animIndex2) const {
   bool catch1 = (anims->GetAnim(animIndex1)->GetVariable("outgoing_retain_state").compare("") != 0);
   bool catch2 = (anims->GetAnim(animIndex2)->GetVariable("outgoing_retain_state").compare("") != 0);
 
-  if (catch1 == true && catch2 == false) return true;
+  if (catch1 != catch2) return catch1;
+  // Prefer tagged Mixamo keeper clips ahead of legacy 000_*/090_* clips within the same tier.
+  float prio1 = (float)atof(anims->GetAnim(animIndex1)->GetVariable("keeper_priority").c_str());
+  float prio2 = (float)atof(anims->GetAnim(animIndex2)->GetVariable("keeper_priority").c_str());
+  if (prio1 != prio2) return prio1 > prio2;
   return false;
 }
 

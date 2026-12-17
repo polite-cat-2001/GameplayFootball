@@ -280,6 +280,7 @@ void ElizaController::RequestCommand(PlayerCommandQueue &commandQueue) {
 
       } else if (match->GetBallRetainer() == player) { // keeper fetched ball, probably
         actionCommand.desiredFunctionType = e_FunctionType_HighPass;
+        actionCommand.forceIncomingVelocityIdle = true;
         desiredTargetPosition = Vector3(pitchHalfW * team->GetSide(), random(-pitchHalfH, pitchHalfH), 0.0f);
         Player *targetPlayer = AI_GetClosestPlayer(team, desiredTargetPosition, false, CastPlayer());
 
@@ -292,6 +293,24 @@ void ElizaController::RequestCommand(PlayerCommandQueue &commandQueue) {
             } else {
               doCommand = false;
             }
+          }
+        }
+        if (doCommand) {
+          const Vector3 aimPos = targetPlayer ? targetPlayer->GetPosition() : desiredTargetPosition;
+          const float dist = (aimPos - player->GetPosition()).Get2D().GetLength();
+          actionCommand.useDesiredLookAt = true;
+          actionCommand.desiredLookAt = aimPos.Get2D();
+          actionCommand.useSpecialVar1 = true;
+          if (dist < 18.0f) {
+            actionCommand.desiredFunctionType = e_FunctionType_ShortPass;
+            actionCommand.specialVar1 = 1; // mixamo_gk_pass_roll
+          } else if (dist <= 34.0f) {
+            actionCommand.desiredFunctionType = e_FunctionType_HighPass;
+            actionCommand.specialVar1 = 1; // mixamo_gk_throw_overhand
+          } else {
+            actionCommand.desiredFunctionType = e_FunctionType_HighPass;
+            actionCommand.specialVar1 = 2; // mixamo_gk_drop_kick
+            actionCommand.touchInfo.forceTouch = true;
           }
         }
       }
