@@ -33,11 +33,13 @@ SetPiecePresentation::SetPiecePresentation(Match *match) : match(match) {
 
   camActive = false;
   camFrozen = false;
+  camWaitingForStrike = false;
   camSuppressed = false;
   camType = e_SetPiece_None;
   camSpot = Vector3(0);
   camForward = Vector3(0, -1, 0);
   camSide = 1.0f;
+  camHoldAfterStrike_ms = 0;
   camReleaseTime_ms = 0;
 }
 
@@ -345,24 +347,28 @@ void SetPiecePresentation::ReleaseCamera() {
   if (!camActive) return;
   camActive = false;
   camFrozen = false;
+  camWaitingForStrike = false;
   camSuppressed = true;
+  camHoldAfterStrike_ms = 0;
   camReleaseTime_ms = 0;
   match->ClearSetPieceCamera();
 }
 
 void SetPiecePresentation::NotifyKickerCommitted(bool isShot) {
-  // The kick is committed the moment the action button is released (spec §4), not on ball touch:
-  // freeze the view, then schedule the release by type / action.
+  // The kick is committed the moment the action button is released (spec §4): freeze the view
+  // immediately so aim stops turning, keep watching the taker's run-up, and release (or start the
+  // post-strike hold timer) once the ball is actually struck.
   if (!camActive || camFrozen) return;
   camFrozen = true;
-  unsigned long now = match->GetActualTime_ms();
+  camWaitingForStrike = true;
   if (camType == e_SetPiece_Penalty) {
-    camReleaseTime_ms = now + _default_SetPiece_CamHold_ms; // always watch the flight
+    camHoldAfterStrike_ms = _default_SetPiece_CamHold_ms; // always watch the flight
   } else if (camType == e_SetPiece_FreeKick) {
-    camReleaseTime_ms = isShot ? now + _default_SetPiece_CamHold_ms : now; // strike vs pass/cross
+    camHoldAfterStrike_ms = isShot ? _default_SetPiece_CamHold_ms : 0; // strike vs pass/cross
   } else {
-    camReleaseTime_ms = now; // corner and goal kick hand back on release
+    camHoldAfterStrike_ms = 0; // corner and goal kick hand back once the ball is struck
   }
+  camReleaseTime_ms = 0;
 }
 
 void SetPiecePresentation::UpdateRemotePenaltyAim() {
@@ -391,10 +397,11 @@ void SetPiecePresentation::UpdateRemoteSetPieceAim() {
   if (!TeamHasLocalHuman(taker->GetTeam())) return;
 
   float rawX = localDevice->GetButtonValue(e_ButtonFunction_Right) - localDevice->GetButtonValue(e_ButtonFunction_Left);
-  bool shotHeld = localDevice->GetButton(e_ButtonFunction_Shot);
+  bool allowAllKicks = (type == e_SetPiece_FreeKick);
+  bool shotHeld = allowAllKicks && localDevice->GetButton(e_ButtonFunction_Shot);
   bool charging = shotHeld ||
                   localDevice->GetButton(e_ButtonFunction_ShortPass) ||
-                  localDevice->GetButton(e_ButtonFunction_LongPass) ||
+                  (allowAllKicks && localDevice->GetButton(e_ButtonFunction_LongPass)) ||
                   localDevice->GetButton(e_ButtonFunction_HighPass);
   // The client's HumanController never calls NotifyKickerCommitted: detect the kick commit here on
   // release, otherwise the aim would keep turning the camera after the ball was struck.
@@ -411,7 +418,9 @@ void SetPiecePresentation::ResetCameraForShootout() {
   // the next kick's prepareTime.
   camActive = false;
   camFrozen = false;
+  camWaitingForStrike = false;
   camSuppressed = false;
+  camHoldAfterStrike_ms = 0;
   camReleaseTime_ms = 0;
 }
 
@@ -441,9 +450,14 @@ void SetPiecePresentation::UpdateCamera() {
   if (camActive) {
     unsigned long now = match->GetActualTime_ms();
     if (camFrozen) {
+      if (camWaitingForStrike && (!HasSetPieceCamera(camTypeNow) || camTypeNow != camType)) {
+        // Ball was struck (or set piece ended/changed): release now or start the flight hold.
+        camWaitingForStrike = false;
+        camReleaseTime_ms = now + camHoldAfterStrike_ms;
+      }
       // The shootout holds the penalty view through the outcome hold; only the decisive celebration
       // (which releases above) and the next kick's ResetCameraForShootout change it.
-      if (now >= camReleaseTime_ms &&
+      if (!camWaitingForStrike && now >= camReleaseTime_ms &&
           (!match->IsShootoutActive() || match->IsShootoutCelebrating())) {
         ReleaseCamera();
         return;
@@ -453,6 +467,7 @@ void SetPiecePresentation::UpdateCamera() {
       // penalty and the taker is the opponent. Watch the flight as if the strike had been committed.
       if (camType == e_SetPiece_Penalty) {
         camFrozen = true;
+        camWaitingForStrike = false;
         camReleaseTime_ms = now + _default_SetPiece_CamHold_ms;
       } else {
         ReleaseCamera();
@@ -487,10 +502,12 @@ void SetPiecePresentation::UpdateCamera() {
 
   camActive = true;
   camFrozen = false;
+  camWaitingForStrike = false;
   camType = camTypeNow;
   camSpot = CameraSpot();
   camSide = camTaker->GetTeam()->GetSide();
   camForward = CameraForwardForType(camTypeNow, camSpot, camSide);
+  camHoldAfterStrike_ms = 0;
   camReleaseTime_ms = 0;
   ApplyCamera();
 }

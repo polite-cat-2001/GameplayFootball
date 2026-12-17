@@ -161,13 +161,15 @@ class SetPiecePresentation {
     bool remoteKickWasShot; // ...and it was the shot button
 
     bool camActive;
-    bool camFrozen;              // pose fixed at the kick, watching the flight
+    bool camFrozen;              // pose fixed at the kick, watching the run-up and flight
+    bool camWaitingForStrike;    // committed, waiting for the taker's touch to end the set piece
     bool camSuppressed;          // released for this set piece: don't re-engage until it is gone
     e_SetPiece camType;
     Vector3 camSpot;            // ball spot at activation (z = 0), frozen
     Vector3 camForward;         // horizontal unit heading toward the target
     float camSide;              // side of the taker's team at activation
-    unsigned long camReleaseTime_ms; // when to hand the camera back after a commit
+    unsigned long camHoldAfterStrike_ms; // hold duration once the ball is actually struck
+    unsigned long camReleaseTime_ms; // when to hand the camera back after the strike
 };
 
 #endif

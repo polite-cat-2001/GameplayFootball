@@ -160,7 +160,7 @@ void HumanController::RequestCommand(PlayerCommandQueue &commandQueue) {
   if (actionMode == 2) {
 
     if (!hid->GetButton(actionButton) ||
-        (hid->GetButton(actionButton) && gauge_ms > 500) || // allow anim to kick in before queue is complete (before button is released), it will usually touch ball after the remaining time anyway, so we still have time to add more power, yet still respond as fast as possible
+        (hid->GetButton(actionButton) && !match->IsInSetPiece() && gauge_ms > 500) || // open play: allow anim to kick in before button release; set pieces wait for release so full charge can be set before the run-up
         (!CastPlayer()->HasPossession() && !match->IsInSetPiece() && actionBufferTime_ms > 0)) {
 
       // shots charge over KICK_CHARGE_MAX_TIME; other actions keep the 1 s gauge
