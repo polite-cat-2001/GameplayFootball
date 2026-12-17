@@ -580,22 +580,29 @@ void Humanoid::Process() {
         //if (targetPlayer) SetGreenDebugPilon(targetPlayer->GetPosition());
 
         float zcurve = 0.0f;
-        Vector3 touchVec = ballDirection * 36 * (ballPower + 0.3f);
+        float passSpeedScale = (currentAnim->functionType == e_FunctionType_HighPass)
+                                   ? 28.0f
+                                   : ((currentAnim->functionType == e_FunctionType_LongPass) ? 25.0f : 26.0f);
+        float passPowerFloor = (currentAnim->functionType == e_FunctionType_HighPass)
+                                   ? 0.32f
+                                   : ((currentAnim->functionType == e_FunctionType_LongPass) ? 0.30f : 0.38f);
+        Vector3 touchVec = ballDirection * passSpeedScale * (ballPower + passPowerFloor);
 
         if (_PassFiddlingEnabled()) {
           //SetGreenDebugPilon(match->GetBall()->Predict(0).Get2D() + touchVec.Get2D() * 0.4f);
 
           touchVec = GetBestPossibleTouch(touchVec, currentAnim->functionType);
 
-          // add a little curve for aesthetics & realism
-          radian bodyTouchAngle = spatialState.bodyDirectionVec.GetAngle2D(touchVec) / pi;
-          if (fabs(bodyTouchAngle) > 0.5f) bodyTouchAngle = (1.0f - fabs(bodyTouchAngle)) * signSide(bodyTouchAngle);
-          bodyTouchAngle *= 2.0f;
-          //printf("bodyTouchAngle: %f\n", bodyTouchAngle);
-          radian amount = bodyTouchAngle * 0.25f;
-          if (currentAnim->functionType == e_FunctionType_HighPass) amount *= 0.2f;
-          touchVec.Rotate2D(amount * (0.4f + 0.6f * NormalizedClamp(touchVec.GetLength(), 0.0f, 70.0f)));
-          zcurve = amount * -340;//-600;
+          // add subtle natural curve for realism (only when no planned set-piece curl overrides it)
+          if (currentAnim->originatingCommand.touchInfo.curl == 0.0f) {
+            radian bodyTouchAngle = spatialState.bodyDirectionVec.GetAngle2D(touchVec) / pi;
+            if (fabs(bodyTouchAngle) > 0.5f) bodyTouchAngle = (1.0f - fabs(bodyTouchAngle)) * signSide(bodyTouchAngle);
+            bodyTouchAngle *= 2.0f;
+            radian amount = bodyTouchAngle * 0.12f;
+            if (currentAnim->functionType == e_FunctionType_HighPass) amount *= 0.35f;
+            touchVec.Rotate2D(amount * 0.25f);
+            zcurve = clamp(amount * -120.0f, -24.0f, 24.0f);
+          }
 
           //SetRedDebugPilon(match->GetBall()->Predict(0).Get2D() + touchVec.Get2D() * 0.4f);
         }
@@ -603,22 +610,34 @@ void Humanoid::Process() {
         // set-piece pass/cross (spec §6): stick-Y planned a peak height (vertical launch from the
         // ballistics), and the accumulated stick curl bends the ball
         if (setPiecePass && currentAnim->originatingCommand.touchInfo.aimHeight > 0.0f) {
-          touchVec.coords[2] += std::sqrt(2.0f * _default_Shot_Gravity * currentAnim->originatingCommand.touchInfo.aimHeight);
+          float extraChargeLift = (currentAnim->functionType == e_FunctionType_HighPass) ? (clamp(ballPower, 0.0f, 1.0f) * 5.0f) : 0.0f;
+          touchVec.coords[2] += std::sqrt(2.0f * _default_Shot_Gravity * currentAnim->originatingCommand.touchInfo.aimHeight) + extraChargeLift;
         }
         if (currentAnim->originatingCommand.touchInfo.curl != 0.0f) {
-          zcurve = -currentAnim->originatingCommand.touchInfo.curl * _default_SetPiece_CurlSpin;
+          float spCurl = currentAnim->originatingCommand.touchInfo.curl;
+          if (currentAnim->functionType == e_FunctionType_HighPass) {
+            touchVec.Rotate2D(spCurl * 0.12f);
+          }
+          zcurve = -spCurl * _default_SetPiece_CurlSpin;
         }
 
         touchVec = touchVec * (1.0f - bumpyRideBias) + currentBallVec * bumpyRideBias;
         if (player->GetDebug() && bumpyRideBias > 0.01f) printf("bumpyridebias (pass): %f\n", bumpyRideBias);
 
         match->GetBall()->Touch(touchVec);
-        match->GetBall()->TriggerBallTouchSound(std::pow(NormalizedClamp(touchVec.GetLength(), 4.0f, 40.0f), 0.7f));
+        match->GetBall()->TriggerBallTouchSound(std::pow(NormalizedClamp(touchVec.GetLength(), 4.0f, 35.0f), 0.7f));
 
-        float forwardness = 3.5f;
-        if (currentAnim->functionType == e_FunctionType_HighPass) forwardness = -1.3f;
-        radian xRot = touchVec.GetNormalized(0).coords[1] * (clamp(touchVec.GetLength(), 0.0, 15.0) * forwardness);
-        radian yRot = touchVec.GetNormalized(0).coords[0] * (clamp(touchVec.GetLength(), 0.0, 15.0) * forwardness);
+        float forwardness = 4.5f;
+        if (currentAnim->functionType == e_FunctionType_HighPass) {
+          forwardness = -0.8f;
+        } else if (touchVec.coords[2] > 1.8f) {
+          // A popped-up one-touch ground pass is struck slightly underneath, not with heavy topspin
+          // (heavy +67 rad/s topspin Magnus was pushing popped passes straight back down to the grass).
+          float popBlend = NormalizedClamp(touchVec.coords[2], 1.8f, 3.2f);
+          forwardness = 4.5f * (1.0f - popBlend) + (-0.4f) * popBlend;
+        }
+        radian xRot = touchVec.GetNormalized(0).coords[1] * (clamp(touchVec.GetLength(), 0.0f, 15.0f) * forwardness);
+        radian yRot = touchVec.GetNormalized(0).coords[0] * (clamp(touchVec.GetLength(), 0.0f, 15.0f) * forwardness);
         match->GetBall()->SetRotation(xRot, yRot, zcurve, 0.9f * (1.0f - bumpyRideBias));
 
         team->SetLastTouchPlayer(CastPlayer(), GetTouchTypeForBodyPart(currentAnim->anim->GetVariable("touch_bodypart")));
@@ -655,8 +674,9 @@ void Humanoid::Process() {
         if (player->GetDebug() && bumpyRideBias > 0.01f) printf("bumpyridebias (shot): %f\n", bumpyRideBias);
 
         match->GetBall()->Touch(touchVec);
-        match->GetBall()->SetRotation(xRot, yRot, zRot, 0.7f * (1.0f - bumpyRideBias));
-        match->GetBall()->TriggerBallTouchSound(pow(NormalizedClamp(touchVec.GetLength(), 4.0f, 40.0f), 0.7f));
+        float shotRotBias = (currentAnim->originatingCommand.touchInfo.curl != 0.0f) ? 0.95f : 0.80f;
+        match->GetBall()->SetRotation(xRot, yRot, zRot, shotRotBias * (1.0f - bumpyRideBias));
+        match->GetBall()->TriggerBallTouchSound(pow(NormalizedClamp(touchVec.GetLength(), 4.0f, 35.0f), 0.7f));
 
         team->SetLastTouchPlayer(CastPlayer(), GetTouchTypeForBodyPart(currentAnim->anim->GetVariable("touch_bodypart")));
         match->GetMatchData()->AddShot(team->GetID());
@@ -672,7 +692,7 @@ void Humanoid::Process() {
         if (player->GetDebug() && bumpyRideBias > 0.01f) printf("bumpyridebias (interfere): %f\n", bumpyRideBias);
 
         match->GetBall()->Touch(touchVec);
-        match->GetBall()->SetRotation(xRot, yRot, 0.3f * (1.0f - bumpyRideBias));
+        match->GetBall()->SetRotation(xRot, yRot, 0.0f, 0.3f * (1.0f - bumpyRideBias));
         team->SetLastTouchPlayer(CastPlayer(), e_TouchType_Accidental); // it's not truly accidental, but the resulting direction somewhat is, so goalies may fetch these balls
       }
 
@@ -2910,8 +2930,8 @@ Vector3 Humanoid::CalculateMovementSmuggle(const Vector3 &desiredDirection, floa
 
 Vector3 Humanoid::GetBestPossibleTouch(const Vector3 &desiredTouch, e_FunctionType functionType) {
 
-  float maxPowerShortPass = 30.0f;
-  float maxPowerHighPass  = 42.0f;
+  float maxPowerShortPass = 28.0f;
+  float maxPowerHighPass  = 33.5f;
   float maxPowerBase = maxPowerShortPass;
   if (functionType == e_FunctionType_HighPass) maxPowerBase = maxPowerHighPass;
 
@@ -2929,8 +2949,13 @@ Vector3 Humanoid::GetBestPossibleTouch(const Vector3 &desiredTouch, e_FunctionTy
 
   // clamp to maximum possible power (from anim vars)
 
-  float maxPower = maxPowerBase * maxPowerFactor * (1.0f - clamp(decayingPositionOffset.GetLength() * 2.5f, 0.0f, 0.25f));
-  maxPower += match->GetBall()->GetMovement().GetLength() * 0.5f; // can use some of current ballmomentum
+  float maxPower = maxPowerBase * maxPowerFactor * (1.0f - clamp(decayingPositionOffset.GetLength() * 1.5f, 0.0f, 0.15f));
+  // Directed incoming ball momentum transfer only (opposing velocity along kick direction, capped).
+  Vector3 touchDir2D = resultTouch.Get2D().GetNormalized(Vector3(1, 0, 0));
+  float incomingToward = -match->GetBall()->GetMovement().GetDotProduct(touchDir2D);
+  if (incomingToward > 0.0f) {
+    maxPower += clamp(incomingToward * 0.18f, 0.0f, 3.0f);
+  }
   if (resultTouch.GetLength() > maxPower) {
     float missingPower = resultTouch.GetLength() - maxPower;
     resultTouch = resultTouch.GetNormalized(0) * maxPower;
@@ -2979,6 +3004,28 @@ Vector3 Humanoid::GetBestPossibleTouch(const Vector3 &desiredTouch, e_FunctionTy
                 match->GetBall()->GetMovement() * ballMovementFactor;
 
   resultTouch.coords[2] += difficultyFactor * 5.0f * random(0.2f, 1.0f);
+
+  // Contextual vertical pop-up for ground passes: calm controlled passes stay flat along the turf,
+  // while strong first-time passes on incoming/bouncing balls visibly pop up to knee or waist height
+  // (hard-capped at vz <= 4.2 m/s -> ~1.0 m peak so ground passes never turn into lobs).
+  if (functionType == e_FunctionType_ShortPass || functionType == e_FunctionType_LongPass) {
+    const Vector3 ballVel = match->GetBall()->GetMovement();
+    const float incomingRelSpeed = (CastPlayer()->GetMovement() - ballVel).GetLength();
+    const float oneTouchFactor = NormalizedClamp(incomingRelSpeed, 4.0f, 14.0f);
+    const float bouncingFactor = NormalizedClamp(match->GetBall()->Predict(0).coords[2] - 0.12f, 0.0f, 0.25f);
+    const float drivenFactor = NormalizedClamp(resultTouch.Get2D().GetLength(), 13.0f, 24.0f);
+    const float skillDamp = 1.0f - CastPlayer()->GetStat("technical_shortpass") * 0.25f;
+    const float popStrength = clamp((oneTouchFactor * (0.60f + 0.40f * drivenFactor) +
+                                     bouncingFactor * 0.65f +
+                                     drivenFactor * 0.15f) * skillDamp, 0.0f, 1.15f);
+    if (oneTouchFactor > 0.20f || bouncingFactor > 0.10f) {
+      const float roll = random(0.0f, 1.0f);
+      resultTouch.coords[2] += popStrength * (1.8f + 2.4f * roll);
+    } else if (popStrength > 0.10f) {
+      resultTouch.coords[2] += popStrength * 0.8f * random(0.0f, 1.0f);
+    }
+    resultTouch.coords[2] = clamp(resultTouch.coords[2], -1.0f, 4.2f);
+  }
 
   //printf("difficulty: %f\n", difficultyFactor);
   if (Verbose()) printf("resultpowers: %f\n", resultTouch.GetLength());

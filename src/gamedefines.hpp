@@ -67,20 +67,20 @@ const float _default_HighPass_AutoDirection = 0.2f;
 const float _default_HighPass_AutoPower = 0.5f;
 const float _default_Shot_AutoDirection = 0.74f;
 
-// Curl/chip shot feel and ballistic launch (spec 2026-09-29 §7). Tune by playing.
-const float _default_Shot_Curl_ZRot = 90.0f;        // lateral spin magnitude for a curled shot
-const float _default_Shot_Curl_AimOut = 0.1f;       // radians to aim outside the target so the curve bends back in
-const float _default_Shot_Curl_ZRotMax = 300.0f;    // slider range for curl spin
-const float _default_Shot_Curl_AimOutMax = 0.3f;    // slider range for curl aim offset (radians)
-const float _default_Shot_Curl_SpeedFactor = 0.85f; // finesse trades some power for placement/curl
+// Curl/chip shot feel and ballistic launch (spec 2026-09-29 §7). Calibrated to FIFA ball aerodynamics.
+const float _default_Shot_Curl_ZRot = 68.0f;        // realistic whipped lateral spin (rad/s, ~10.8 rev/s)
+const float _default_Shot_Curl_AimOut = 0.09f;      // reference aim-out offset (radians); scaled dynamically by Magnus bend
+const float _default_Shot_Curl_ZRotMax = 200.0f;    // slider range for curl spin (rad/s)
+const float _default_Shot_Curl_AimOutMax = 0.25f;   // slider range for curl aim offset (radians)
+const float _default_Shot_Curl_SpeedFactor = 0.96f; // whipped curler keeps crisp pace (~95-108 km/h)
 const float _default_Shot_Chip_Angle = 30.0f * pi / 180.0f; // chip launch angle (radians); steeper than a normal shot
-const float _default_Shot_Chip_SpeedFactor = 0.45f; // chip total speed as a fraction of the shot power
-const float _default_Shot_AimYMin = 0.8f;           // aim height at zero charge (m)
-const float _default_Shot_OverLift = 1.0f;          // full charge may aim this far above the crossbar (m)
+const float _default_Shot_Chip_SpeedFactor = 0.55f; // chip total speed as a fraction of the realistic shot power
+const float _default_Shot_AimYMin = 0.75f;          // aim height at zero charge (m)
+const float _default_Shot_OverLift = 0.8f;          // full charge may aim this far above the crossbar (m)
 const float _default_Shot_GroundChargeMax = 0.35f;  // below this charge (desiredPower scale) the shot is driven flat
 const float _default_Shot_GroundAimY = 0.25f;       // aim height for a driven flat shot (m)
-const float _default_Shot_MaxLift = 12.0f;          // cap on vertical launch speed (m/s); high enough to clear the bar and miss high
-const float _default_Shot_GroundPower = 60.0f;      // driven low shot gets at least this horizontal speed (m/s)
+const float _default_Shot_MaxLift = 11.5f;          // cap on vertical launch speed (m/s); high enough to clear the bar and miss high
+const float _default_Shot_GroundPower = 29.0f;      // driven low foot shot base horizontal speed floor (m/s, ~104 km/h; never overrides headers/turns)
 const float _default_Shot_Gravity = 9.81f;          // vertical ballistic acceleration (m/s^2)
 const float _default_Shot_AimLateralMargin = 1.5f;  // aim may overshoot the posts by this many goal half-widths
 // Shots charge over this time; other actions keep the 1 s gauge (HumanController).
@@ -94,8 +94,8 @@ const float _default_Pen_ReticleStartY = 1.2f;   // initial reticle height above
 const float _default_Pen_AimOverhang = 0.6f;     // the reticle may aim this far beyond post/crossbar (m)
 const float _default_Pen_SpreadMinR = 0.15f;     // spread disc radius at zero charge (m)
 const float _default_Pen_SpreadMaxR = 1.6f;      // spread disc radius at full charge (m)
-const float _default_Pen_PowerMinSpeed = 24.0f;  // ball launch speed at zero charge (m/s)
-const float _default_Pen_PowerMaxSpeed = 44.0f;  // ball launch speed at full charge (m/s)
+const float _default_Pen_PowerMinSpeed = 22.0f;  // ball launch speed at zero charge (m/s, ~79 km/h)
+const float _default_Pen_PowerMaxSpeed = 32.0f;  // ball launch speed at full charge (m/s, ~115 km/h)
 
 // Set-piece cameras (spec 2026-09-29 §4). A presentation-only camera behind the taker for the
 // penalty, free kick, corner and goal kick; throw-ins and kickoffs keep the normal camera. Pose is
@@ -129,15 +129,15 @@ const float _default_SetPiece_FreeKickAimArc = pi;           // free kick: full 
 const float _default_SetPiece_CornerAimArc = 1.4f;           // corner: forward sector half-angle (CORNER_AIM_ARC, rad)
 const float _default_SetPiece_GoalKickAimArc = 1.2f;         // goal kick: forward sector half-angle (GK_AIM_ARC, rad)
 const float _default_SetPiece_GoalMagnet = 0.18f;            // free-kick shot pull toward the goal centre (goal_magnet)
-const float _default_SetPiece_FreeKickShotSpeedMin = 36.0f;  // free-kick shot launch speed at zero charge (m/s)
-const float _default_SetPiece_FreeKickShotSpeedMax = 46.0f;  // free-kick shot launch speed at full charge (m/s)
-const float _default_SetPiece_FreeKickShotElevMin = 4.0f * pi / 180.0f;  // free-kick shot elevation at zero charge (rad)
-const float _default_SetPiece_FreeKickShotElevMax = 22.0f * pi / 180.0f; // free-kick shot elevation at full charge (rad)
+const float _default_SetPiece_FreeKickShotSpeedMin = 24.0f;  // free-kick shot launch speed at zero charge (m/s, ~86 km/h)
+const float _default_SetPiece_FreeKickShotSpeedMax = 33.5f;  // free-kick shot launch speed at full charge (m/s, ~121 km/h)
+const float _default_SetPiece_FreeKickShotElevMin = 8.0f * pi / 180.0f;  // free-kick shot elevation at zero charge (rad)
+const float _default_SetPiece_FreeKickShotElevMax = 25.0f * pi / 180.0f; // free-kick shot elevation at full charge (rad)
 const float _default_SetPiece_PassHeightMax = 5.0f;          // stick-down full loft peak height on a pass/cross (m)
 const float _default_SetPiece_PassHeightMin = 1.0f;          // a cross never drops below the waist (m)
 const float _default_SetPiece_CurlScale = 1.0f;              // stick-X accumulation to curl gain
 const float _default_SetPiece_CurlMax = 1.0f;                // |curl| cap
-const float _default_SetPiece_CurlSpin = 220.0f;             // lateral spin (rad/s) a full curl puts on a pass/cross
+const float _default_SetPiece_CurlSpin = 64.0f;              // lateral spin (rad/s, ~10.2 rev/s) a full curl puts on a pass/cross
 
 // Set-piece taker placement: how far behind the ball the taker stands, and the lateral offset to
 // the taker's kicking-foot side (right-footed -> left of the shooting line, left-footed -> right),

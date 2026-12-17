@@ -294,7 +294,7 @@ Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStar
   timeToGo += defaultTouchOffset_ms * 0.001f;//0.08f; // time into next anim where we want to hit the ball
 
   float divisor = timeToGo * (0.38f + 0.02f * player->GetStat("technical_dribble")); // higher == closer
-  divisor *= 1.1f;
+  divisor *= 1.1f * 1.10f; // rescaled for balanced grass rolling friction (0.013 / 1.65)
 
   // to get the ball to the planned position in timeToGo seconds, we need to do some pow() magic, since the ball also slows down faster at higher ball velos
   float power = std::pow((toPlannedBall.GetLength() / divisor), 0.7f);
@@ -304,11 +304,11 @@ Vector3 GetBallControlVector(Ball *ball, Player *player, const Vector3 &nextStar
   // SetGreenDebugPilon(nextStartPos + FFO);
 
   //if (player->GetDebug()) printf("power: %f\n", power);
-  float height = clamp(0.1f + 1.5f * std::pow(power / 10.0f, 1.6f), 0.0f,
-                       1.5f);  // power ~= 0 to 10
+  float height = clamp(0.05f + 0.6f * std::pow(power / 10.0f, 1.6f), 0.0f,
+                       0.8f);  // subtle realistic turf skim when dribbling
 
   //if (player->GetDebug()) printf("tech ballctrl: %f\n", player->GetStat("technical_ballcontrol"));
-  float powerMultiplier = 1.2f - (player->GetStat("technical_ballcontrol") * 0.03f); // 1.24 .. * 0.1
+  float powerMultiplier = 1.16f - (player->GetStat("technical_ballcontrol") * 0.03f);
   float veloBias = NormalizedClamp(velocity, walkVelocity, sprintVelocity - 0.8f); // this multiplier only applies to high velocities
   powerMultiplier = 1.0f * (1.0f - veloBias) + powerMultiplier * veloBias;
 
@@ -378,49 +378,65 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   //printf("directionfactor: %f\n", directionFactor);
 
 
-  // calculate power. take desired power as maximum, and subtract based on player/ball movement and such
+  // calculate power with FIFA-realistic dynamic range, real body-turn penalty, and
+  // pose/header caps that are never bypassed by groundShot.
 
-  float playerDirDesiredDirPowerFactor =
-      std::pow(directionFactor,
-               0.8f);  // shooting sideways is still pretty easy to power up
-  if (Verbose()) printf("(power) playerDirDesiredDirPowerFactor: %f\n", playerDirDesiredDirPowerFactor);
+  Vector3 from = ball->Predict(0);
+  Vector3 desiredDirection2D = currentAnim->originatingCommand.touchInfo.desiredDirection.Get2D();
+  Vector3 desiredDir2DNorm = desiredDirection2D.GetNormalized(touchDirection.Get2D());
+  float charge = clamp(currentAnim->originatingCommand.touchInfo.desiredPower, 0.0f, 1.0f);
+  e_ShotType shotType = currentAnim->originatingCommand.touchInfo.shotType;
+  bool useAimTarget = currentAnim->originatingCommand.touchInfo.useAimTarget;
+  bool useSetPieceLaunch = currentAnim->originatingCommand.touchInfo.useSetPieceLaunch;
 
-  float playerVelocityPowerFactor =
-      std::pow(NormalizedClamp(touchVelocity, 0.0f, sprintVelocity),
-               0.3f);  // >= walk velo is optimum
-  if (Verbose()) printf("(power) playerVelocityPowerFactor: %f\n", playerVelocityPowerFactor);
+  std::string bodyPart = currentAnim->anim->GetVariable("touch_bodypart");
+  bool isHeader = (bodyPart.find("neck") != std::string::npos) ||
+                  (bodyPart.find("head") != std::string::npos) ||
+                  (GetTouchTypeForBodyPart(bodyPart) == e_TouchType_Intentional_Nonkicked);
 
+  float turnExcess = clamp((angle - idealAngle) / (0.8f * pi), 0.0f, 1.0f);
+  float dirPenalty = 1.0f - (1.0f - 0.58f) * std::pow(turnExcess, 1.1f); // 0..36 deg = 1.0, 180 deg ~= 0.58
+  float velFactor = 0.88f + 0.12f * NormalizedClamp(touchVelocity, 0.0f, 7.0f);
   float positionOffsetPowerFactor = 1.0f - NormalizedClamp(positionOffset.GetLength(), 0.0f, 0.1f);
-  if (Verbose()) printf("(power) positionOffsetPowerFactor: %f\n", positionOffsetPowerFactor);
+  float posFactor = 0.78f + 0.22f * positionOffsetPowerFactor;
 
-  float powerFactor = 1.0f *
-                      (0.7f + playerDirDesiredDirPowerFactor * 0.3f) *
-                      (0.7f + playerVelocityPowerFactor * 0.3f) *
-                      (0.4f + positionOffsetPowerFactor * 0.6f);
-  powerFactor = clamp(powerFactor, 0.0f, 1.0f);
-  if (Verbose()) printf("(power) RESULTING powerFactor: %f\n", powerFactor);
+  float shotStat = player->GetStat("physical_shotpower");
+  float baseMin = (shotType == e_ShotType_Curl) ? 26.0f : 20.0f;
+  float baseMax = 30.0f + shotStat * 6.0f; // 30.0..36.0 m/s (~108..130 km/h clean strike)
+  float rawPower = baseMin + (baseMax - baseMin) * std::pow(charge, 0.85f);
 
-  float adaptedDesiredPower =
-      45.0f *
-      (0.7f +
-       std::pow(currentAnim->originatingCommand.touchInfo.desiredPower, 0.5f) *
-           0.3f);
-  if (Verbose()) printf("(power) adaptedDesiredPower: %f\n", adaptedDesiredPower);
+  // a chip always arcs, so it is never treated as a driven ground shot; a penalty aims at the
+  // reticle height regardless of charge; a set-piece shot carries its own velocity.
+  bool groundShot = !useAimTarget && !useSetPieceLaunch && setpiecelogic::IsGroundShot(charge) && shotType != e_ShotType_Chip;
+  if (groundShot && !isHeader) {
+    // Crisp low-driven foot tap BEFORE dirPenalty and poseCap, so 180-deg turns & headers stay physically bounded.
+    float drivenFloor = _default_Shot_GroundPower + shotStat * 3.5f;
+    rawPower = std::max(rawPower, drivenFloor);
+  }
 
   float animMaxPowerFactor = atof(currentAnim->anim->GetVariable("touch_maxpowerfactor").c_str());
   if (animMaxPowerFactor == 0.0f) animMaxPowerFactor = 1.0f;
-  if (Verbose()) printf("(power) animMaxPowerFactor: %f\n", animMaxPowerFactor);
 
-  float power = clamp(powerFactor * adaptedDesiredPower, 0.0f, (32.0f + player->GetStat("physical_shotpower") * 13.0f) * (0.2f + animMaxPowerFactor * 0.8f));
+  float poseCap = baseMax * (0.35f + 0.65f * clamp(animMaxPowerFactor, 0.0f, 1.0f));
+  if (isHeader) {
+    // Real headers: ~15-18 m/s standing, ~18-21 m/s diving (54-75 km/h)
+    float headerMax = (18.0f + shotStat * 3.0f) * ((animMaxPowerFactor >= 0.28f) ? 1.0f : 0.86f);
+    rawPower = headerMax * (0.80f + 0.20f * charge);
+    poseCap = headerMax;
+  }
 
-  // add this after previous stat-clamp, because using the current ball movement is like an added (power) bonus that everybody profits from, even sucky players
-  float playerMovBallMovPowerFactor = (touchMovement - ball->GetMovement()).GetLength();
-  playerMovBallMovPowerFactor = NormalizedClamp(playerMovBallMovPowerFactor, 0.0f, 10.0f);
+  float power = std::min(rawPower * dirPenalty * velFactor * posFactor, poseCap);
 
-  if (Verbose()) printf("(power) playerMovBallMovPowerFactor: %f\n", playerMovBallMovPowerFactor);
-  power *= 1.0f + playerMovBallMovPowerFactor * 0.2f;
+  // Directed momentum transfer from incoming ball (opposing head-on shots/volleys only; lateral crosses don't add 20%).
+  float incomingToward = -ball->GetMovement().GetDotProduct(desiredDir2DNorm);
+  float transferCoeff = isHeader ? 0.14f : 0.18f;
+  if (incomingToward > 0.0f) {
+    power += clamp(incomingToward * transferCoeff, 0.0f, isHeader ? 2.5f : 4.0f);
+  }
 
-  if (Verbose()) printf("(power) RESULTING power: %f (stat: %f)\n", power, player->GetStat("physical_shotpower"));
+  float playerMovBallMovPowerFactor = NormalizedClamp((touchMovement - ball->GetMovement()).GetLength(), 0.0f, 10.0f);
+
+  if (Verbose()) printf("(power) RESULTING power: %f (stat: %f, header: %d)\n", power, shotStat, isHeader ? 1 : 0);
 
 
   // calculate difficulty, based on factors like desired power, player/ball movement, skill, positionoffset etcetera
@@ -435,11 +451,10 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float positionOffsetEasinessFactor = 1.0f - NormalizedClamp(positionOffset.GetLength(), 0.0f, 0.1f);
   if (Verbose()) printf("(ease) positionOffsetEasinessFactor: %f\n", positionOffsetEasinessFactor);
 
-  float playerMovBallMovEasinessFactor = (touchMovement - ball->GetMovement()).GetLength();
-  playerMovBallMovEasinessFactor = 1.0f - playerMovBallMovPowerFactor * (0.5f - player->GetStat("technical_volley") * 0.3f);
+  float playerMovBallMovEasinessFactor = 1.0f - playerMovBallMovPowerFactor * (0.5f - player->GetStat("technical_volley") * 0.3f);
   if (Verbose()) printf("(ease) playerMovBallMovEasinessFactor: %f\n", playerMovBallMovEasinessFactor);
 
-  float powerEasinessFactor = 1.0f - NormalizedClamp(power, 30.0f, 100.0f);
+  float powerEasinessFactor = 1.0f - NormalizedClamp(power, 20.0f, 38.0f);
   powerEasinessFactor = curve(powerEasinessFactor, 1.0f);
   if (Verbose()) printf("(ease) powerEasinessFactor: %f\n", powerEasinessFactor);
 
@@ -456,40 +471,49 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
 
   // best case result
 
-  // Ballistic launch toward a point on the opponent goal line (ported from open_football
-  // ShotSystem). The aim height scales with charge unless a controller planned one, and a
-  // short tap is a driven flat shot.
-  Vector3 from = ball->Predict(0);
-  Vector3 desiredDirection2D = currentAnim->originatingCommand.touchInfo.desiredDirection.Get2D();
-  float charge = clamp(currentAnim->originatingCommand.touchInfo.desiredPower, 0.0f, 1.0f);
-  e_ShotType shotType = currentAnim->originatingCommand.touchInfo.shotType;
-  bool useAimTarget = currentAnim->originatingCommand.touchInfo.useAimTarget;
-  bool useSetPieceLaunch = currentAnim->originatingCommand.touchInfo.useSetPieceLaunch;
-  // a chip always arcs, so it is never treated as a driven ground shot; a penalty aims at the
-  // reticle height regardless of charge, so it is never ground-driven either; a set-piece shot
-  // launched by the planner carries its own velocity.
-  bool groundShot = !useAimTarget && !useSetPieceLaunch && setpiecelogic::IsGroundShot(charge) && shotType != e_ShotType_Chip;
-
   float aimHeight = currentAnim->originatingCommand.touchInfo.useAimHeight
                         ? currentAnim->originatingCommand.touchInfo.aimHeight
                         : setpiecelogic::CalculateAimHeight(charge);
+  if (isHeader && !useAimTarget && !useSetPieceLaunch) {
+    // Headers aim down toward corners/bottom half on a tap, rising smoothly with charge.
+    aimHeight = 0.40f + (goalHeight + 0.5f - 0.40f) * charge;
+  }
   float aimLateral = useAimTarget
                          ? currentAnim->originatingCommand.touchInfo.aimLateral
                          : setpiecelogic::CalculateAimLateral(from.coords[0], from.coords[1], desiredDirection2D.coords[0], desiredDirection2D.coords[1], player->GetTeam()->GetSide());
   Vector3 aim(player->GetTeam()->GetSide() * -pitchHalfW, aimLateral, aimHeight);
 
-  // a short tap is given a strong fixed launch speed so it reads as a hard low drive
-  if (groundShot) power = std::max(power, _default_Shot_GroundPower);
   // finesse trades some power for placement and curl
   if (shotType == e_ShotType_Curl) power *= _default_Shot_Curl_SpeedFactor;
   // a penalty launches at the reticle's planned speed, with its ballistic vertical uncapped
   float launchSpeed = useAimTarget ? std::max(currentAnim->originatingCommand.touchInfo.aimSpeed, 0.001f) : power;
   float maxLift = useAimTarget ? std::numeric_limits<float>::max() : _default_Shot_MaxLift;
-  // a set-piece free-kick shot already carries its planned launch (speed and elevation from the
-  // charge); otherwise launch ballistically toward the aim point on the goal line
-  Vector3 desiredShot = useSetPieceLaunch
-                            ? currentAnim->originatingCommand.touchInfo.setPieceLaunch
-                            : setpiecelogic::CalculateShotVelocity(from, aim, desiredDirection2D, launchSpeed, groundShot, maxLift);
+
+  // Drag-compensated ballistic launch toward the aim point so long shots & penalties hit the
+  // aimed height (including top corners) at realistic speeds.
+  Vector3 aimHoriz(aim.coords[0] - from.coords[0], aim.coords[1] - from.coords[1], 0.0f);
+  float horizDist = std::max(aimHoriz.GetLength(), 1.0f);
+  Vector3 aimDir = aimHoriz.GetNormalized(desiredDir2DNorm);
+  float vHoriz = std::max(launchSpeed, 6.0f);
+  const float dragK = 0.015f;
+  float estFlightTime = (std::exp(std::min(dragK * horizDist, 1.5f)) - 1.0f) / std::max(dragK * vHoriz, 0.001f);
+
+  bool flatTurfShot = groundShot && !isHeader && (from.coords[2] <= 0.25f) && (shotType != e_ShotType_Curl);
+
+  Vector3 desiredShot;
+  if (useSetPieceLaunch) {
+    desiredShot = currentAnim->originatingCommand.touchInfo.setPieceLaunch;
+  } else if (flatTurfShot) {
+    desiredShot = aimDir * vHoriz;
+  } else {
+    float vz = (aim.coords[2] - from.coords[2]) / std::max(estFlightTime, 0.05f) + 0.5f * _default_Shot_Gravity * estFlightTime;
+    float minVz = useAimTarget ? -std::numeric_limits<float>::max() : (isHeader ? -6.0f : -1.5f);
+    vz = clamp(vz, minVz, maxLift);
+    desiredShot = aimDir * vHoriz + Vector3(0.0f, 0.0f, vz);
+    if (!useAimTarget && desiredShot.GetLength() > std::max(power * 1.06f, 8.0f)) {
+      desiredShot = desiredShot.GetNormalized(aimDir) * (power * 1.06f);
+    }
+  }
   if (Verbose()) {
     desiredShot.Print();
     printf("^ shot: desired\n");
@@ -511,7 +535,7 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float worstCaseHeight = curve(std::pow(difficultyFactor, 0.7f), 0.7f) * 0.7f;
 
   float worstCasePower =
-      power * (1.0f - std::pow(difficultyFactor, 0.7f) * 0.5f);
+      power * (1.0f - difficultyFactor * 0.22f);
 
   Vector3 worstCaseShot = (worstCaseDirection + Vector3(0, 0, worstCaseHeight)).GetNormalized() * worstCasePower;
   if (Verbose()) {
@@ -525,6 +549,8 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
   float worstCaseFactor = random(0.0f, 1.0f);
   worstCaseFactor =
       std::pow(worstCaseFactor, player->GetStat("technical_shot") * 0.7f);
+  // Finesse curlers are controlled finishes; avoid turning them into damped floaters.
+  if (shotType == e_ShotType_Curl) worstCaseFactor *= 0.55f;
   // a penalty goes exactly to the sampled reticle point (the spread is applied there), so the
   // skill-based worst-case deviation is skipped
   if (useAimTarget) worstCaseFactor = 0.0f;
@@ -533,39 +559,63 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
                  worstCaseShot * worstCaseFactor;
 
 
-  // add a little curve
+  // add realistic spin & curve
 
   float randomCurveFactor = 0.3f + worstCaseFactor * 0.7f;
-  float plannedCurveFactor = 0.7f; // todo: use curve as actual planned thing, not random :p
+  float plannedCurveFactor = 0.7f;
+  float plannedCurl = currentAnim->originatingCommand.touchInfo.curl;
 
-  // forward/backward 'curve'
-  xRot = -currentAnim->originatingCommand.touchInfo.desiredDirection.coords[1] * 20.0f + (random(-20, 20) * randomCurveFactor);
-  yRot = -currentAnim->originatingCommand.touchInfo.desiredDirection.coords[0] * 20.0f + (random(-20, 20) * randomCurveFactor);
+  if (flatTurfShot) {
+    // Clean rolling forward spin along the turf
+    Vector3 dir2 = shot.Get2D().GetNormalized(desiredDir2DNorm);
+    float rollRate = shot.Get2D().GetLength() / 0.11f;
+    xRot = dir2.coords[1] * rollRate;
+    yRot = dir2.coords[0] * rollRate;
+  } else if (!isHeader) {
+    // Subtle realistic backspin (~6 rad/s) instead of -20 rad/s gravity-cancelling float
+    xRot = -desiredDir2DNorm.coords[1] * 6.0f + (random(-4.0f, 4.0f) * randomCurveFactor);
+    yRot = -desiredDir2DNorm.coords[0] * 6.0f + (random(-4.0f, 4.0f) * randomCurveFactor);
+  } else {
+    xRot = random(-3.0f, 3.0f) * randomCurveFactor;
+    yRot = random(-3.0f, 3.0f) * randomCurveFactor;
+  }
 
-  // lateral curve (skipped for the penalty reticle: the shot must go where the marker points)
-  radian bodyTouchAngle = 0.0f;
-  if (!useAimTarget) {
-    bodyTouchAngle = spatialState.bodyDirectionVec.GetAngle2D(shot) / pi;
+  // Natural subtle lateral curve on normal shots ONLY (skip on penalty reticle and on planned curl
+  // so we never double-rotate aim before planned curl).
+  zRot = 0.0f;
+  if (!useAimTarget && plannedCurl == 0.0f) {
+    radian bodyTouchAngle = spatialState.bodyDirectionVec.GetAngle2D(shot) / pi;
     if (fabs(bodyTouchAngle) > 0.5f) bodyTouchAngle = (1.0f - fabs(bodyTouchAngle)) * signSide(bodyTouchAngle);
     bodyTouchAngle *= 2.0f;
-    //printf("bodyTouchAngle: %f\n", bodyTouchAngle);
-    radian amount = bodyTouchAngle * 0.25f;
-    shot.Rotate2D(amount * (0.4f + 0.6f * NormalizedClamp(shot.GetLength(), 0.0f, 70.0f)));
-    zRot = amount * -420 + (random(-20, 20) * plannedCurveFactor);
+    radian amount = bodyTouchAngle * 0.15f;
+    shot.Rotate2D(amount * 0.25f);
+    zRot = clamp(amount * -45.0f, -18.0f, 18.0f) + (random(-6.0f, 6.0f) * plannedCurveFactor);
   }
 
   // shot variants: curl bends the ball with planned lateral spin, chip launches at a fixed
   // steep angle with charge scaling the whole kick
-  float plannedCurl = currentAnim->originatingCommand.touchInfo.curl;
   if (plannedCurl != 0.0f) {
-    // planned curl from TouchInfo: a curled shot is the full +-1, a set-piece kick scales it by
-    // the accumulated stick amount. Aim further outside, then spin back in.
-    shot.Rotate2D(plannedCurl * GetConfiguration()->GetReal("gameplay_shot_curlaimout", _default_Shot_Curl_AimOut));
-    zRot = -plannedCurl * GetConfiguration()->GetReal("gameplay_shot_curlspin", _default_Shot_Curl_ZRot);
+    // Physics-matched aim-out: aim OUTSIDE the far post by the expected Magnus bend so the ball
+    // starts visibly wide and whips right back into the far corner, scaled by the user's curl_aim setting.
+    float curlSpin = GetConfiguration()->GetReal("gameplay_shot_curlspin", _default_Shot_Curl_ZRot);
+    float curlAimSetting = GetConfiguration()->GetReal("gameplay_shot_curlaimout", _default_Shot_Curl_AimOut);
+    float aimScale = clamp(curlAimSetting / std::max(_default_Shot_Curl_AimOut, 0.01f), 0.0f, 2.5f);
+    float spinDecay = flatTurfShot ? 1.2f : 0.22f;
+    float liftScale = flatTurfShot ? 0.85f : 1.0f;
+    float vAvg = horizDist / std::max(estFlightTime, 0.1f);
+    float wAvg = curlSpin * fabs(plannedCurl) * std::exp(-0.5f * spinDecay * estFlightTime);
+    float sr = (wAvg * 0.11f) / std::max(vAvg, 1.0f);
+    float cl = 0.30f * (sr / (sr + 0.25f));
+    float aM = 0.0542f * cl * vAvg * vAvg * liftScale;
+    float bendEst = 0.5f * aM * estFlightTime * estFlightTime;
+    float aimOut = clamp(std::atan2(bendEst, std::max(horizDist, 1.0f)) * 1.05f * aimScale, 0.0f, 0.30f);
+
+    shot.Rotate2D(signSide(plannedCurl) * aimOut);
+    if (!flatTurfShot && shot.coords[2] > 0.1f) {
+      shot.coords[2] *= 1.07f;
+    }
+    zRot = -plannedCurl * curlSpin;
   } else if (shotType == e_ShotType_Chip) {
-    // Chip: fixed steep launch angle, charge (through the shot power) scales the whole kick.
-    // A tap still lofts over a rushing keeper but stays short; a full charge sails it over the
-    // bar (FIFA/PES parity).
     Vector3 chipHorizontal(shot.coords[0], shot.coords[1], 0.0f);
     float chipSpeed = chipHorizontal.GetLength() * _default_Shot_Chip_SpeedFactor;
     Vector3 chipDirection = chipHorizontal.GetNormalized(desiredDirection2D);
@@ -573,8 +623,8 @@ Vector3 GetShotVector(Match *match, Player *player, const Vector3 &nextStartPos,
            Vector3(0.0f, 0.0f, chipSpeed * std::sin(_default_Shot_Chip_Angle));
   }
 
-  // a driven ground shot stays flat (its ballistic launch has no vertical speed)
-  if (groundShot) shot.coords[2] = 0.0f;
+  // Only a flat turf foot drive zeros vertical speed; headers and curling shots keep their arc.
+  if (flatTurfShot) shot.coords[2] = 0.0f;
 
   //SetRedDebugPilon(match->GetBall()->Predict(0).Get2D() + touchVec.Get2D() * 0.4f);
 

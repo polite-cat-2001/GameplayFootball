@@ -20,11 +20,11 @@
 
 Ball::Ball(Match *match) : match(match) {
 
-  bounce = 0.62f; // 1 = full bounce, 0 = no bounce
+  bounce = 0.60f; // 1 = full bounce, 0 = no bounce
   linearBounce = 0.06f; // bigger = more brake force
-  drag = 0.015f;//previously 0.025f; // bigger = more
-  friction = 0.04f; // bigger = more
-  linearFriction = 1.6f; // bigger = more, arbitrary scale
+  drag = 0.015f; // supercritical air drag k_D (m^-1) above ~15 m/s
+  friction = 0.013f; // balanced grass rolling drag (3x less than original 0.04f, slows flank passes cleanly)
+  linearFriction = 1.65f; // balanced grass rolling resistance m/s^2
   gravity = -9.81f;
   grassHeight = 0.025f;
 
@@ -164,9 +164,24 @@ BallSpatialInfo Ball::CalculatePrediction() {
 
   ballTouchesNet = false;
 
+  // Extract world-space angular velocity (rad/s) once; track directly across steps
+  // to avoid per-step Euler/Quaternion drift and missing-dt spin-snap bugs.
+  Vector3 omega;
+  rotationPredict_ms.GetAngles(omega.coords[0], omega.coords[1], omega.coords[2]);
+  omega *= 1000.0f;
+
+  const float ballRadius = 0.11f;
+  const float postRadius = 0.07f;
+  const float dragLow = 0.023f;       // subcritical drag below ~10 m/s
+  const float aeroFactor = 0.0542f;   // rho * pi * R^2 / (2 * m) for FIFA size-5 ball
+  const float magnusClMax = 0.30f;    // aerodynamic lift saturation C_L max
+  const float magnusS0 = 0.25f;       // spin-ratio half-saturation S_0
+  const float airSpinDecay = 0.22f;   // fractional spin decay in air (1/s)
+  const float turfZSpinDecay = 1.2f;  // torsional omega.z decay on grass (1/s)
+
   for (unsigned int predictTime_ms = int(timeStep * 1000.0f); predictTime_ms < ballPredictionSize_ms; predictTime_ms += int(timeStep * 1000.0f)) {
 
-    float frictionFactor = 0.0f;
+    float impactFactor = 0.0f;
 
 
     // gravity
@@ -175,148 +190,204 @@ BallSpatialInfo Ball::CalculatePrediction() {
     momentumPredict.coords[2] = momentumPredict.coords[2] + gravity * timeStep;
 
 
-    // air resistance
+    // Reynolds-dependent air resistance (subcritical dragLow below 10 m/s -> drag above 15 m/s)
 
     float momentumVelo = momentumPredict.GetLength();
-    float momentumVeloDragged =
-        momentumVelo - drag * std::pow(momentumVelo, 2.0f) * timeStep;
-    if (drag_enabled) momentumPredict = momentumPredict.GetNormalized(0) * momentumVeloDragged;
-
-
-    float ballBottom = nextPos.coords[2] - 0.11f;
-    float grassInfluenceBias = clamp(1.0f - (ballBottom / grassHeight), 0.0f, 1.0f); // 0 == no friction, 1 == all friction
-    // todo: seems to cause 'feedback' on multibump (1st bump: ball gets lots of rotation. second bump: rotation makes ball accelerate too much)
-    grassInfluenceBias = std::pow(
-        grassInfluenceBias, 0.7f);  // at half grass height, there's already a
-                                    // bigger amount of friction than 50%
-    //printf("%f\n", bias);
+    if (drag_enabled && momentumVelo > 1e-4f) {
+      float reBlend = NormalizedClamp(momentumVelo, 10.0f, 15.0f);
+      float kD = dragLow * (1.0f - reBlend) + drag * reBlend;
+      float momentumVeloDragged = std::max(0.0f, momentumVelo - kD * momentumVelo * momentumVelo * timeStep);
+      momentumPredict = momentumPredict * (momentumVeloDragged / momentumVelo);
+    }
 
 
     // bounce
 
-    if (nextPos.coords[2] < 0.11f) {
+    if (nextPos.coords[2] < ballRadius) {
       if (momentumPredict.coords[2] < 0.0f) {
-        frictionFactor = NormalizedClamp(-momentumPredict.coords[2] - 0.5f, 0.0f, 12.0f); // when the ball is slammed into the ground, there's gonna be more friction. only set it here so it is only done once (on impact)
+        impactFactor = NormalizedClamp(-momentumPredict.coords[2] - 0.5f, 0.0f, 12.0f);
         momentumPredict.coords[2] = -momentumPredict.coords[2] * bounce;
-        momentumPredict.coords[2] = std::max(momentumPredict.coords[2] - linearBounce, 0.0f); // linear bounce
+        momentumPredict.coords[2] = std::max(momentumPredict.coords[2] - linearBounce, 0.0f);
       }
 
-      nextPos.coords[2] = 0.11f;
+      nextPos.coords[2] = ballRadius;
     }
+
+    // Grass contact only when skimming/rolling (vel.z <= 0.5 prevents Tick-1 takeoff from
+    // flipping backspin into downward topspin).
+    float ballBottom = nextPos.coords[2] - ballRadius;
+    float grassInfluenceBias = clamp(1.0f - (ballBottom / grassHeight), 0.0f, 1.0f);
+    grassInfluenceBias = std::pow(grassInfluenceBias, 0.7f);
+    bool onGrass = (nextPos.coords[2] <= ballRadius + grassHeight) && (momentumPredict.coords[2] <= 0.5f);
 
 
     // ground friction
 
-    if (nextPos.coords[2] < 0.11f + grassHeight && groundFriction_enabled) {
-      float adaptedFriction = (friction * grassInfluenceBias);
-
-      // v(t) = v(0) * (k ^ t)
+    if (onGrass && groundFriction_enabled) {
+      float adaptedFriction = friction * grassInfluenceBias;
 
       Vector3 xy = momentumPredict.Get2D();
       float velo = xy.GetLength();
 
-      float newVelo = velo - adaptedFriction * std::pow(velo, 2.0f) * timeStep;
-
-      // linear friction
-      newVelo = clamp(newVelo - (linearFriction * grassInfluenceBias * timeStep), 0.0f, 100000.0f);
-
-      xy.Normalize(Vector3(0));
-      xy *= newVelo;
-      momentumPredict.coords[0] = xy.coords[0];
-      momentumPredict.coords[1] = xy.coords[1];
+      if (velo > 1e-4f) {
+        float newVelo = velo - adaptedFriction * velo * velo * timeStep;
+        newVelo = std::max(newVelo - (linearFriction * grassInfluenceBias * timeStep), 0.0f);
+        xy = xy * (newVelo / velo);
+        momentumPredict.coords[0] = xy.coords[0];
+        momentumPredict.coords[1] = xy.coords[1];
+      }
     }
 
-    float postAbsorbInv = 0.8f;
-    float ballRadius = 0.11f;
-    float postRadius = 0.07f;
 
-    // woodwork
+    // ground rotation coupling & aerodynamic spin decay
 
+    if (onGrass && groundRotationEffects_enabled) {
+      // Natural rolling angular velocity: +X motion rolls around +Y; +Y motion rolls around -X.
+      float targetOmegaX = -momentumPredict.coords[1] / ballRadius;
+      float targetOmegaY =  momentumPredict.coords[0] / ballRadius;
+
+      // Gentle spin-to-velocity transfer on grass / impact (avoids 27-45% dead-drop bounce).
+      float rotVelX =  omega.coords[1] * ballRadius;
+      float rotVelY = -omega.coords[0] * ballRadius;
+      float rotBias = clamp(0.015f * grassInfluenceBias + 0.06f * impactFactor, 0.0f, 0.25f);
+      momentumPredict.coords[0] = momentumPredict.coords[0] * (1.0f - rotBias) + rotVelX * rotBias;
+      momentumPredict.coords[1] = momentumPredict.coords[1] * (1.0f - rotBias) + rotVelY * rotBias;
+
+      // Converge X/Y roll toward turf speed (properly scaled by timeStep).
+      float rollRate = clamp((6.0f + impactFactor * 14.0f) * grassInfluenceBias * timeStep, 0.0f, 1.0f);
+      omega.coords[0] += (targetOmegaX - omega.coords[0]) * rollRate;
+      omega.coords[1] += (targetOmegaY - omega.coords[1]) * rollRate;
+
+      // Torsional omega.z decays gradually on turf, allowing curled ground shots & passes.
+      omega.coords[2] *= std::exp(-turfZSpinDecay * grassInfluenceBias * timeStep);
+    } else if (groundRotationEffects_enabled) {
+      omega *= std::exp(-airSpinDecay * timeStep);
+    }
+
+
+    // saturating aerodynamic magnus effect (swerve)
+
+    if (swerve_enabled) {
+      if (!onGrass) {
+        // Airborne: full 3D saturating Magnus (omega x v).
+        float vMag = momentumPredict.GetLength();
+        if (vMag > 0.5f) {
+          Vector3 cross = omega.GetCrossProduct(momentumPredict);
+          float crossMag = cross.GetLength();
+          if (crossMag > 1e-4f) {
+            float omegaPerp = crossMag / vMag;
+            float spinRatio = (omegaPerp * ballRadius) / vMag;
+            float cl = magnusClMax * (spinRatio / (spinRatio + magnusS0));
+            float aMag = aeroFactor * cl * vMag * vMag;
+            momentumPredict += (cross / crossMag) * (aMag * timeStep);
+          }
+        }
+      } else {
+        // On grass: horizontal lateral Magnus from omega.z only (zero vertical push -> zero micro-hops).
+        float vHoriz = momentumPredict.Get2D().GetLength();
+        float wz = fabs(omega.coords[2]);
+        if (vHoriz > 1.0f && wz > 0.5f) {
+          Vector3 spinZ(0.0f, 0.0f, omega.coords[2]);
+          Vector3 v2d(momentumPredict.coords[0], momentumPredict.coords[1], 0.0f);
+          Vector3 cross = spinZ.GetCrossProduct(v2d);
+          float crossMag = cross.GetLength();
+          if (crossMag > 1e-4f) {
+            float spinRatio = (wz * ballRadius) / vHoriz;
+            float cl = magnusClMax * (spinRatio / (spinRatio + magnusS0));
+            float aMag = aeroFactor * cl * vHoriz * vHoriz * 0.85f;
+            momentumPredict += (cross / crossMag) * (aMag * timeStep);
+          }
+        }
+      }
+    }
+
+
+    // swept rigid-body woodwork collision (posts + crossbar) on first step
+
+    bool woodworkHit = false;
     if (firstTime && woodwork_enabled) {
+      const float hitR = ballRadius + postRadius;
+      const float hitR2 = hitR * hitR;
+      const float woodRestit = 0.78f;
+      const float woodTangential = 0.96f;
+      const Vector3 stepStart = nextPos;
+      const Vector3 stepEnd = nextPos + momentumPredict * timeStep;
+      const float side = (stepStart.coords[0] < 0.0f) ? -1.0f : 1.0f;
 
-      bool woodwork = false;
-
-
-      // posts
-
-      if (nextPos.coords[2] < goalHeight + ballRadius + postRadius && (nextPos.Get2D().GetAbsolute() - Vector3(pitchHalfW, goalHalfWidth, 0)).GetLength() < ballRadius + postRadius) {
-        Vector3 normal;
-
-        if (nextPos.coords[0] < 0) {
-          // left side of pitch
-          if (nextPos.coords[1] < 0) {
-            // 'lower' side of pitch
-            normal = (nextPos.Get2D() - Vector3(-pitchHalfW, -goalHalfWidth, 0)).GetNormalized(Vector3(1, 0, 0));
-            float nextPosZ = nextPos.coords[2];
-            nextPos = Vector3(-pitchHalfW, -goalHalfWidth, 0) + normal * (postRadius + ballRadius);
-            nextPos.coords[2] = nextPosZ;
-            woodwork = true;
-
-          } else {
-            // 'upper' side of pitch
-            normal = (nextPos.Get2D() - Vector3(-pitchHalfW, goalHalfWidth, 0)).GetNormalized(Vector3(1, 0, 0));
-            float nextPosZ = nextPos.coords[2];
-            nextPos = Vector3(-pitchHalfW, goalHalfWidth, 0) + normal * (postRadius + ballRadius);
-            nextPos.coords[2] = nextPosZ;
-            woodwork = true;
-
+      // Posts (vertical cylinders at x = side * pitchHalfW, y = +-goalHalfWidth)
+      if (std::min(stepStart.coords[2], stepEnd.coords[2]) < goalHeight + hitR) {
+        const float px = side * pitchHalfW;
+        for (int sy = -1; sy <= 1; sy += 2) {
+          const float py = sy * goalHalfWidth;
+          const float sx0 = stepStart.coords[0] - px;
+          const float sy0 = stepStart.coords[1] - py;
+          const float dx = stepEnd.coords[0] - stepStart.coords[0];
+          const float dy = stepEnd.coords[1] - stepStart.coords[1];
+          const float segLen2 = dx * dx + dy * dy;
+          float t = 0.0f;
+          if (segLen2 > 1e-8f) {
+            t = clamp(-(sx0 * dx + sy0 * dy) / segLen2, 0.0f, 1.0f);
           }
-        } else {
-          // right side of pitch
-          if (nextPos.coords[1] < 0) {
-            // 'lower' side of pitch
-            normal = (nextPos.Get2D() - Vector3(pitchHalfW, -goalHalfWidth, 0)).GetNormalized(Vector3(-1, 0, 0));
-            float nextPosZ = nextPos.coords[2];
-            nextPos = Vector3(pitchHalfW, -goalHalfWidth, 0) + normal * (postRadius + ballRadius);
-            nextPos.coords[2] = nextPosZ;
-            woodwork = true;
-
-          } else {
-            // 'upper' side of pitch
-            normal = (nextPos.Get2D() - Vector3(pitchHalfW, goalHalfWidth, 0)).GetNormalized(Vector3(-1, 0, 0));
-            //match->SetDebugPilon(Vector3(55, 3.8, 0) + normal * 5);
-            float nextPosZ = nextPos.coords[2];
-            nextPos = Vector3(pitchHalfW, goalHalfWidth, 0) + normal * (postRadius + ballRadius);
-            nextPos.coords[2] = nextPosZ;
-            woodwork = true;
-
+          const float cx = sx0 + dx * t;
+          const float cy = sy0 + dy * t;
+          const float dist2 = cx * cx + cy * cy;
+          if (dist2 < hitR2) {
+            const float dist = std::sqrt(dist2);
+            Vector3 normal = (dist > 1e-5f) ? Vector3(cx / dist, cy / dist, 0.0f) : Vector3(-side, 0.0f, 0.0f);
+            const float vn = momentumPredict.coords[0] * normal.coords[0] + momentumPredict.coords[1] * normal.coords[1];
+            const float zAtHit = stepStart.coords[2] + (stepEnd.coords[2] - stepStart.coords[2]) * t;
+            nextPos.coords[0] = px + normal.coords[0] * (hitR + 0.002f);
+            nextPos.coords[1] = py + normal.coords[1] * (hitR + 0.002f);
+            nextPos.coords[2] = zAtHit;
+            if (vn < 0.0f) {
+              const float vtX = (momentumPredict.coords[0] - vn * normal.coords[0]) * woodTangential;
+              const float vtY = (momentumPredict.coords[1] - vn * normal.coords[1]) * woodTangential;
+              momentumPredict.coords[0] = vtX - woodRestit * vn * normal.coords[0];
+              momentumPredict.coords[1] = vtY - woodRestit * vn * normal.coords[1];
+            }
+            nextPos += momentumPredict * ((1.0f - t) * timeStep);
+            woodworkHit = true;
+            break;
           }
         }
-
-        momentumPredict = (momentumPredict.Get2D().GetNormalized(normal) + (normal * 1.1f)).GetNormalized() * momentumPredict.Get2D().GetLength() * postAbsorbInv + (Vector3(0, 0, 1) * momentumPredict.coords[2]);
       }
 
-
-      // crossbar
-
-      Vector3 nextPosXZ = nextPos * Vector3(1, 0, 1);
-      if ((nextPosXZ.GetAbsolute() - Vector3(pitchHalfW, 0, goalHeight)).GetLength() < ballRadius + postRadius &&
-          fabs(nextPos.coords[1]) < goalHalfWidth + ballRadius + postRadius) {
-        Vector3 normal;
-
-        if (nextPos.coords[0] < 0) {
-          // left side of pitch
-          normal = (nextPosXZ - Vector3(-pitchHalfW, 0, goalHeight)).GetNormalized(Vector3(0, 0, 1));
-          float nextPosY = nextPos.coords[1];
-          nextPos = Vector3(-pitchHalfW, 0, goalHeight) + normal * (postRadius + ballRadius);
-          nextPos.coords[1] = nextPosY;
-          woodwork = true;
-
-        } else {
-          // right side of pitch
-          normal = (nextPosXZ - Vector3(pitchHalfW, 0, goalHeight)).GetNormalized(Vector3(0, 0, -1));
-          float nextPosY = nextPos.coords[1];
-          nextPos = Vector3(pitchHalfW, 0, goalHeight) + normal * (postRadius + ballRadius);
-          nextPos.coords[1] = nextPosY;
-          woodwork = true;
-
+      // Crossbar (horizontal cylinder along Y at x = side * pitchHalfW, z = goalHeight)
+      if (!woodworkHit && std::min(fabs(stepStart.coords[1]), fabs(stepEnd.coords[1])) < goalHalfWidth + hitR) {
+        const float cx0 = side * pitchHalfW;
+        const float cz0 = goalHeight;
+        const float sx0 = stepStart.coords[0] - cx0;
+        const float sz0 = stepStart.coords[2] - cz0;
+        const float dx = stepEnd.coords[0] - stepStart.coords[0];
+        const float dz = stepEnd.coords[2] - stepStart.coords[2];
+        const float segLen2 = dx * dx + dz * dz;
+        float t = 0.0f;
+        if (segLen2 > 1e-8f) {
+          t = clamp(-(sx0 * dx + sz0 * dz) / segLen2, 0.0f, 1.0f);
         }
-
-        Vector3 momentumPredictXZ = momentumPredict * Vector3(1, 0, 1);
-        momentumPredict = (momentumPredictXZ.GetNormalized(normal) + (normal * 1.1f)).GetNormalized() * momentumPredictXZ.GetLength() * postAbsorbInv + (Vector3(0, 1, 0) * momentumPredict.coords[1]);
+        const float rx = sx0 + dx * t;
+        const float rz = sz0 + dz * t;
+        const float dist2 = rx * rx + rz * rz;
+        if (dist2 < hitR2) {
+          const float dist = std::sqrt(dist2);
+          Vector3 normal = (dist > 1e-5f) ? Vector3(rx / dist, 0.0f, rz / dist) : Vector3(-side, 0.0f, 0.0f);
+          const float vn = momentumPredict.coords[0] * normal.coords[0] + momentumPredict.coords[2] * normal.coords[2];
+          const float yAtHit = stepStart.coords[1] + (stepEnd.coords[1] - stepStart.coords[1]) * t;
+          nextPos.coords[0] = cx0 + normal.coords[0] * (hitR + 0.002f);
+          nextPos.coords[1] = yAtHit;
+          nextPos.coords[2] = cz0 + normal.coords[2] * (hitR + 0.002f);
+          if (vn < 0.0f) {
+            const float vtX = (momentumPredict.coords[0] - vn * normal.coords[0]) * woodTangential;
+            const float vtZ = (momentumPredict.coords[2] - vn * normal.coords[2]) * woodTangential;
+            momentumPredict.coords[0] = vtX - woodRestit * vn * normal.coords[0];
+            momentumPredict.coords[2] = vtZ - woodRestit * vn * normal.coords[2];
+          }
+          nextPos += momentumPredict * ((1.0f - t) * timeStep);
+          woodworkHit = true;
+        }
       }
 
-      if (woodwork) {
+      if (woodworkHit) {
         goalpostsound->SetGain(clamp(momentumPredict.GetLength() * 0.05f, 0.01f, 1.0f) * 0.5f * GetConfiguration()->GetReal("audio_volume", 0.5f));
         goalpostsound->Poke(e_SystemType_Audio);
       }
@@ -328,7 +399,7 @@ BallSpatialInfo Ball::CalculatePrediction() {
     // the goal and from outside, so the ball never tunnels through or renders past the net
     // (spec §13 findings, #38). Runs on the first prediction step only.
 
-    if (predictTime_ms <= 10 && netting_enabled) {
+    if (predictTime_ms <= 10 && netting_enabled && !woodworkHit) {
 
       const float r = ballRadius;
       const signed int side = signSide(nextPos.coords[0]);
@@ -396,110 +467,27 @@ BallSpatialInfo Ball::CalculatePrediction() {
     } // </goal collisions>
 
 
-    // calculate rotation
-
-    if (nextPos.coords[2] < 0.11f + grassHeight && groundRotationEffects_enabled) {
-
-
-      // rewrite idea: find out difference in ball velo / roll velo and then change both ball velo and rot (instead of having these 2 seperate sections)
-
-      // ground friction induced rotation
-      radian xR, yR;
-
-      // x movement causes roll over y axis.. so this is correct ;)
-      float radius = 0.11f;
-      xR = momentumPredict.coords[1] / radius;
-      yR = momentumPredict.coords[0] / radius;
-
-      // clamp, because we can not rotate faster than this or the maths don't know what direction to rotate into anymore
-      Quaternion rotX;
-      rotX.SetAngleAxis(clamp(xR * 0.001f, -pi * 0.49f, pi * 0.49f), Vector3(-1, 0, 0));
-      Quaternion rotY;
-      rotY.SetAngleAxis(clamp(yR * 0.001f, -pi * 0.49f, pi * 0.49f), Vector3(0, 1, 0));
-
-      Quaternion groundRot = rotX * rotY;
-
-      Quaternion oldToNewRotation = rotationPredict_ms.GetRotationTo(groundRot).GetNormalized();
-      radian rotationChangePerSecond = fabs(oldToNewRotation.GetRotationAngle(QUATERNION_IDENTITY)) * 1000.0f;
-
-      radian maxRotationChangePerSecond = 1.0f * pi * grassInfluenceBias;
-      // ball slams into ground; see origin of frictionFactor variable for more clarity. this happens only once per bounce
-      // this works here because the 'if' statement is always true when frictionFactor > 0, because when then happens, nextPos.coords[2] has been set to ballRadius anyway
-      if (frictionFactor > 0.0f) {
-        maxRotationChangePerSecond += 4.0f * pi;
-      }
-      volatile radian factor = 1.0f;
-      if (rotationChangePerSecond > maxRotationChangePerSecond) {
-        factor = maxRotationChangePerSecond / rotationChangePerSecond;
-      }
-      if (factor < 1.0f) {
-        oldToNewRotation = oldToNewRotation.GetRotationMultipliedBy(factor);
-      }
-
-      Quaternion newRotationPredict_ms = oldToNewRotation * rotationPredict_ms;
-
-
-      // rotation induced ground friction
-
-      radian x, y, z;
-      rotationPredict_ms.GetAngles(x, y, z);
-      x = -x;
-
-      // how fast the ball would move if we took 100% of its rotational velo
-      Vector3 ballRotationMomentum;
-      ballRotationMomentum.coords[0] = y * radius * 1000.0f;// * bias;
-      ballRotationMomentum.coords[1] = x * radius * 1000.0f;// * bias;
-
-      // mix (not sure if mathematically correct, i think so, but maybe check out on a rainy sunday once)
-      float rotBias = 0.01f; // lower == ball is lighter. higher == pitch/ball contact seems more 'rubbery'
-      rotBias *= grassInfluenceBias;
-
-      // ball slams into ground; see origin of frictionFactor variable for more clarity. this happens only once per bounce
-      // this works here because the 'if' statement is always true when frictionFactor > 0, because when then happens, nextPos.coords[2] has been set to ballRadius anyway
-      if (frictionFactor > 0.0f) {
-        rotBias += 0.5f * frictionFactor;
-      }
-      rotBias = clamp(rotBias, 0.0f, 1.0f);
-      momentumPredict.coords[0] = momentumPredict.coords[0] * (1.0f - rotBias) + ballRotationMomentum.coords[0] * rotBias;
-      momentumPredict.coords[1] = momentumPredict.coords[1] * (1.0f - rotBias) + ballRotationMomentum.coords[1] * rotBias;
-
-
-      // finally, add the previously calculated ground friction induced rotation
-      rotationPredict_ms = newRotationPredict_ms;
-    }
-
-
-    // magnus effect (swerve)
-
-    if (swerve_enabled) {
-      Vector3 rotVec;
-      rotationPredict_ms.GetAngles(rotVec.coords[0], rotVec.coords[1], rotVec.coords[2]);
-      rotVec *= 10.0f;
-
-      // magnus effect has a strength curve that goes down after a certain velocity
-      float swerveAmount = NormalizedClamp(momentumPredict.GetLength(), 0.0f, 70.0f);
-      // http://www.wolframalpha.com/input/?i=sin%28x+*+pi+*+0.7%29+^+2.2+from+x+%3D+0+to+1
-      // <bazkie_drunk> ^ tnx, past myself, that's very convenient!
-      swerveAmount = pow(std::sin(swerveAmount * pi * 0.94f), 2.6f);
-      Vector3 adaptedMomentumPredict = momentumPredict.GetNormalized(0) * swerveAmount * 30.0f;
-
-      Vector3 swerve = adaptedMomentumPredict.GetCrossProduct(-rotVec) * 1.0;
-
-      momentumPredict += swerve * timeStep;
-    }
-
-
     // predict next ms
 
-    nextPos += momentumPredict * timeStep;
+    if (!woodworkHit) {
+      nextPos += momentumPredict * timeStep;
+    }
 
-    Vector3 rotationVector;
-    rotationPredict_ms.GetAngles(rotationVector.coords[0], rotationVector.coords[1], rotationVector.coords[2]);
-    rotationVector *= timeStep / 0.001f;
-    Quaternion rotationPredictTimeStepped;
-    rotationPredictTimeStepped.SetAngles(rotationVector.coords[0], rotationVector.coords[1], rotationVector.coords[2]);
-
-    nextOrientation = rotationPredictTimeStepped * nextOrientation;
+    if (predictTime_ms == 10) {
+      float spinMag = omega.GetLength();
+      if (spinMag > 1e-4f) {
+        Quaternion dq;
+        dq.SetAngleAxis(spinMag * timeStep, omega / spinMag);
+        nextOrientation = (dq * nextOrientation).GetNormalized();
+      }
+      Quaternion qx, qy, qz;
+      qx.SetAngleAxis(clamp(omega.coords[0] * 0.001f, -pi * 0.49f, pi * 0.49f), Vector3(1, 0, 0));
+      qy.SetAngleAxis(clamp(omega.coords[1] * 0.001f, -pi * 0.49f, pi * 0.49f), Vector3(0, 1, 0));
+      qz.SetAngleAxis(clamp(omega.coords[2] * 0.001f, -pi * 0.49f, pi * 0.49f), Vector3(0, 0, 1));
+      newRotation_ms = qx * qy * qz;
+      newMomentum = momentumPredict;
+      orientPrediction = nextOrientation;
+    }
 
     if (predictTime_ms % 10 == 0) {
 
@@ -510,12 +498,6 @@ BallSpatialInfo Ball::CalculatePrediction() {
       }
 
       predictions[predictTime_ms / 10] = nextPos;
-    }
-
-    if (predictTime_ms == 10) {
-      newMomentum = momentumPredict;
-      newRotation_ms = rotationPredict_ms;
-      orientPrediction = nextOrientation;
     }
 
     firstTime = false;

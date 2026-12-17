@@ -51,7 +51,7 @@ void PenaltySpreadCanBePlannedFromExplicitRolls() {
   PenaltyShotPlan plan = PlanPenaltyShot(PenaltyAim{ 0.0f, 0.0f }, 0.75f, 0.0f, 0.25f);
   Check(Near(plan.lateral, 0.61875f), "the explicit spread rolls produce a stable aim point");
   Check(Near(plan.height, 0.0f), "zero angle keeps the sample on the lateral axis");
-  Check(Near(plan.speed, 39.0f), "penalty speed follows the supplied charge");
+  Check(Near(plan.speed, 29.5f), "penalty speed follows the supplied charge");
 }
 
 void AIPenaltySpreadStaysInsideTheGoalFrame() {

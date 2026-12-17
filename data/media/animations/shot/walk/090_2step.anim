@@ -28,3 +28,6 @@ extension,football,28,0.000000,-2.160880,0.110000
 <type>
 	shot
 </type>
+<touch_maxpowerfactor>
+	0.75
+</touch_maxpowerfactor>

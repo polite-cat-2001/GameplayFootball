@@ -1092,13 +1092,17 @@ Player *AI_GetBestSwitchTargetPlayer(Match *match, Team *team, const Vector3 &de
 }
 
 void AI_GetAutoPass(e_FunctionType passType, const Vector3 &vector, Vector3 &resultingDirection, float &resultingPower) {
-  float heightOffset = 0.11f;
-  float powerFactor = 1.8f;//1.6f
-  float distanceExp = 1.4f;
-  if (passType == e_FunctionType_HighPass) {
-    heightOffset = 0.45f - NormalizedClamp(vector.GetLength(), 0.0f, 60.0f) * 0.15f;// 0.37f;
-    powerFactor = 1.15f;//1.75
-    distanceExp = 1.4f;//1.6
+  float heightOffset = 0.04f;
+  float powerFactor = 1.15f;
+  float distanceExp = 0.82f;
+  if (passType == e_FunctionType_LongPass) {
+    // Weighted through-ball into space: slows to ~6-7.5 m/s in the channel so sprinting runners catch it.
+    powerFactor = 1.05f;
+    distanceExp = 0.85f;
+  } else if (passType == e_FunctionType_HighPass) {
+    heightOffset = 0.55f - NormalizedClamp(vector.GetLength(), 0.0f, 60.0f) * 0.08f;
+    powerFactor = 0.95f;
+    distanceExp = 0.85f;
   }
   resultingDirection = (vector.GetNormalized(0) + Vector3(0, 0, heightOffset)).GetNormalized(0);
   resultingPower =
@@ -1244,13 +1248,32 @@ void AI_GetPass(Player *player, e_FunctionType passType, const Vector3 &inputDir
     offset = Vector3(-player->GetTeam()->GetSide() * targetDistance * 0.2f, 0, 0);
     autoTargetRel += offset;
     manualTargetRel += offset;
+    // Keep auto-planned lead inside playable pitch bounds so the lead offset never aims out of play.
+    Vector3 autoWorld = playerPos + autoTargetRel;
+    autoWorld.coords[0] = clamp(autoWorld.coords[0], -(pitchHalfW - 2.0f), pitchHalfW - 2.0f);
+    autoWorld.coords[1] = clamp(autoWorld.coords[1], -(pitchHalfH - 2.0f), pitchHalfH - 2.0f);
+    autoTargetRel = autoWorld - playerPos;
   }
   Vector3 resultingTargetRel = (autoTargetRel.GetNormalized(0) * adaptedAutoDirectionBias + manualTargetRel.GetNormalized(0) * (1.0f - adaptedAutoDirectionBias)).GetNormalized(manualTarget);
-  resultingTargetRel *= float(autoTargetRel.GetLength() * adaptedAutoPowerBias + manualTargetRel.GetLength() * (1.0f - adaptedAutoPowerBias));
+  float targetDist = autoTargetRel.GetLength() * adaptedAutoPowerBias + manualTargetRel.GetLength() * (1.0f - adaptedAutoPowerBias);
+  // With pass power assist enabled, a quick tap aimed at a teammate should still carry cleanly
+  // to their feet instead of dying short, while holding longer makes the pass firmer/zippier.
+  if (passType != e_FunctionType_HighPass && autoPowerBias >= 0.4f) {
+    float aimAngle = fabs(autoTargetRel.GetNormalized(inputDirection).GetAngle2D(inputDirection));
+    if (aimAngle < 0.25f * pi) {
+      float minAssistedDist = autoTargetRel.GetLength() * (0.85f + 0.15f * clamp(autoPowerBias, 0.0f, 1.0f));
+      targetDist = std::max(targetDist, minAssistedDist);
+    }
+  }
+  resultingTargetRel *= targetDist;
   //if (player->GetDebug()) SetRedDebugPilon(playerPos + resultingTargetRel);
   //SetGreenDebugPilon(playerPos);
 
   AI_GetAutoPass(passType, resultingTargetRel, resultingDirection, resultingPower);
+  if (passType != e_FunctionType_HighPass) {
+    // Hold duration modulates pass firmness/tempo around the distance-matched base speed.
+    resultingPower = clamp(resultingPower + (inputPower - 0.30f) * 0.18f, 0.05f, 1.35f);
+  }
 }
 
 Vector3 AI_GetShotDirection(Player *player, const Vector3 &inputDirection, float autoDirectionBias) {
